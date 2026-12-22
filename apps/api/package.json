@@ -14,7 +14,8 @@
     "test": "vitest run",
     "setup": "node --env-file-if-exists=../../.env src/db/setup.ts",
     "db:seed:real": "node --env-file-if-exists=../../.env src/db/seed-real.ts",
-    "refresh": "node --env-file-if-exists=../../.env src/db/refresh-github.ts"
+    "refresh": "node --env-file-if-exists=../../.env src/db/refresh-github.ts",
+    "import:github": "node --env-file-if-exists=../../.env src/db/import-github.ts"
   },
   "dependencies": {
     "@better-auth/drizzle-adapter": "^1.7.31",

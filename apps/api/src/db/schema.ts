@@ -385,6 +385,8 @@ export const repos = pgTable('repos', {
   projectId: uuid()
     .notNull()
     .references(() => projects.id),
+  /** When this repo was last read in full or caught up. Empty until its first read. */
+  syncedAt: instant(),
 });
 
 export const issues = pgTable(
