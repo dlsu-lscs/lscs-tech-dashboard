@@ -220,7 +220,12 @@ const NO_SPRINTS = {
 };
 
 test('the hourly check fills in what webhooks missed, for connected repos only', async () => {
-  await link();
+  await db.insert(t.repos).values({
+    id: 1,
+    fullName: REPO.full_name,
+    projectId: world.project.id,
+    syncedAt: at('01-18'),
+  });
   const issue = {
     id: 10,
     number: 7,
@@ -266,6 +271,53 @@ test('the hourly check fills in what webhooks missed, for connected repos only',
   expect(asked.find((url) => url.includes('/issues?'))).toContain('since=2027-01-17');
   expect(asked.every((url) => url.startsWith('https://api.github.com/'))).toBe(true);
 });
+
+test('a newly connected repo gets its whole history, and the others only what changed', async () => {
+  await db.insert(t.repos).values([
+    {
+      id: 1,
+      fullName: 'dlsu-lscs/vault',
+      projectId: world.project.id,
+      syncedAt: at('01-18', '09:00'),
+    },
+    { id: 2, fullName: 'dlsu-lscs/vault-web', projectId: world.project.id },
+  ]);
+  const since = new Map<string, string | null>();
+  const reply = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+  let webFails = true;
+  const fetchFn: Fetch = async (input) => {
+    const url = new URL(String(input));
+    const repo = url.pathname.split('/')[3] ?? '';
+    if (url.pathname.endsWith('/graphql')) return reply(NO_SPRINTS);
+    since.set(repo, url.searchParams.get('since'));
+    if (repo === 'vault-web' && webFails) return reply({ message: 'Not Found' }, 404);
+    return reply([]);
+  };
+  const repo = async (id: number) =>
+    (await db.query.repos.findFirst({ where: (r, { eq }) => eq(r.id, id) }))?.syncedAt;
+
+  // A failed read leaves the repo to be read in full again.
+  await expect(catchUpAsUser(db, at('01-18', '08:30'), 'token', fetchFn)).rejects.toThrow(
+    'Not Found',
+  );
+  expect(since.get('vault')).toBe(at('01-18', '08:00').toISOString()); // an hour before its last read
+  // No date at all means everything. GitHub answers 1970 with nothing.
+  expect(since.get('vault-web')).toBeNull();
+  expect(await repo(1)).not.toBeNull();
+  expect(await repo(2)).toBeNull();
+
+  webFails = false;
+  await catchUpAsUser(db, at('01-18', '08:30'), 'token', fetchFn);
+  expect(since.get('vault-web')).toBeNull();
+  expect(await repo(2)).not.toBeNull();
+  await catchUpAsUser(db, at('01-18', '08:30'), 'token', fetchFn);
+  expect(since.get('vault-web')).not.toBeNull();
+  // Asking for everything, as the import does, never sends a date either.
+  await catchUpAsUser(db, new Date(0), 'token', fetchFn);
+  expect(since.get('vault')).toBeNull();
+  expect(since.get('vault-web')).toBeNull();
+}, 20_000);
 
 const story = (id: number, title: string, over = {}) => ({
   id,

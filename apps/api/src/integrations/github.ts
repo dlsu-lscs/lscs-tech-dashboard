@@ -56,6 +56,8 @@ export function closedIssues(body: string | null): number[] {
   return [...new Set([...matches].map((m) => Number(m[1])))];
 }
 
+const HOUR = 3_600_000;
+
 // Events can arrive out of order, so older ones never overwrite newer data.
 async function saveIssue(db: Db, repoId: number, i: z.output<typeof issue>) {
   const values = {
@@ -178,11 +180,17 @@ type ForRepo = (
 async function catchUp(db: Database, since: Date, forRepo: ForRepo): Promise<string> {
   let readBoards = true;
   for (const repo of await db.query.repos.findMany({ orderBy: asc(t.repos.fullName) })) {
+    const startedAt = new Date();
+    // A repo read for the first time, such as one just connected, gets its whole history.
+    // Otherwise only what changed, with an hour's overlap in case something changed mid-read.
+    const from = repo.syncedAt && Math.min(since.getTime(), repo.syncedAt.getTime() - HOUR);
+    // Leaving the date out is the only way to ask for everything. GitHub answers a date
+    // as early as 1970 with nothing at all.
     const { octokit, at } = await forRepo(repo.fullName);
     const changed = await octokit.paginate('GET /repos/{owner}/{repo}/issues', {
       ...at,
       state: 'all',
-      since: since.toISOString(),
+      ...(from && from > 0 && { since: new Date(from).toISOString() }),
       per_page: 100,
     });
     for (const raw of changed) {
@@ -202,6 +210,8 @@ async function catchUp(db: Database, since: Date, forRepo: ForRepo): Promise<str
       for (const r of reviews) await saveReview(db, found.id, review.parse(r));
     }
     if (!(await syncSprints(db, octokit, at, repo))) readBoards = false;
+    // Only after the whole repo was read, so a failed read is tried in full again next time.
+    await db.update(t.repos).set({ syncedAt: startedAt }).where(eq(t.repos.id, repo.id));
   }
   return readBoards ? '' : BOARDS_NOT_READ;
 }

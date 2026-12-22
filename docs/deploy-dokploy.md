@@ -1,103 +1,152 @@
 # Deploying to Dokploy
 
-How to run the dashboard on LSCS's Dokploy server (`dash.dlsu-lscs.org`). It follows how LSCS CMS was deployed (see `docs/lscs-cms-infra` in `lscs-infra`).
+How to run the dashboard on LSCS's Dokploy (`dash.dlsu-lscs.org`). These steps are how the dev deployment was set up.
 
 The dashboard is **three services in one Dokploy project**: a PostgreSQL database, the API, and the web app. Both apps share **one web address**, and Traefik sends `/api` to the API. One address keeps sign-in cookies simple and safe, so the API doesn't get its own `.api.` address.
 
-The examples use `tech.app.dlsu-lscs.org`. Replace it with the address you choose.
+| Environment | Branch | Address                      | Server                                |
+| ----------- | ------ | ---------------------------- | ------------------------------------- |
+| Dev         | `dev`  | `tech.dev.app.dlsu-lscs.org` | The dev server (`*.dev.app` → 205.189.160.5) |
+| Production  | `main` | `tech.app.dlsu-lscs.org`     | The main server (`*.app` → 167.253.157.145)   |
+
+Cloudflare already sends every `name.dev.app.dlsu-lscs.org` to the dev server and every `name.app.dlsu-lscs.org` to the main one, so **no DNS change is needed**. Create all three services **on the server that matches the address**. If Dokploy's "Validate DNS" says the address points elsewhere, the services are on the wrong server.
 
 ## Before you start
 
-- Access to Dokploy, Cloudflare (the RND account), and the RND Google Cloud console. Ask Senior DevSecOps.
+- Access to Dokploy, and to a Google Cloud project that LSCS will keep. Don't use one person's DLSU account or an account that is being retired.
 - A place in Bitwarden for the secrets below.
-- Dokploy reads this private repo through the organization's GitHub app, which can see all repos.
+- The repo is public, so Dokploy can read it without a key.
 
-## 1. DNS (Cloudflare)
+## 1. Google sign-in
 
-```dns
-CNAME | tech.app | dash.dlsu-lscs.org | DNS only | TTL: Auto
-```
+In Google Cloud, under **Google Auth Platform**:
 
-## 2. Google sign-in (RND Google Cloud console)
+- **Audience:** External. While in Testing, add each person's DLSU email as a test user, or publish the app.
+- **Data access:** no extra scopes. Only name and email are used.
+- **Clients → Create client → Web application:**
+  - Authorized JavaScript origins: `https://tech.dev.app.dlsu-lscs.org` (and `http://localhost:3000` for local testing)
+  - Authorized redirect URIs: `https://tech.dev.app.dlsu-lscs.org/api/auth/callback/google` (and `http://localhost:3000/api/auth/callback/google`)
 
-Create an **OAuth client** of type "Web application":
+Copy the client ID and secret straight away. The dashboard itself only accepts verified `dlsu.edu.ph` accounts.
 
-- Authorized JavaScript origin: `https://tech.app.dlsu-lscs.org`
-- Authorized redirect URI: `https://tech.app.dlsu-lscs.org/api/auth/callback/google`
+## 2. Database
 
-Store the client ID and secret in Bitwarden. The dashboard itself only accepts verified `dlsu.edu.ph` accounts.
+**Create Service** → **Database** → **PostgreSQL**, on the right server:
 
-## 3. Database
-
-**Create Project** → **Create Service** → **Database** → **PostgreSQL**:
-
-- Name and user: `dashboard`
+- Database name and user: for example `tech-dashboard`
 - Password: `openssl rand -hex 32`
+- Docker image: `postgres:18`, the version the dashboard is tested on
 - No external port. Only the API connects to it.
 
-Deploy it, then copy its **internal connection URL**.
+Deploy it, then copy the **Internal Connection URL** from its **General** tab.
 
-## 4. API
+## 3. API
 
-**Create Service** → **Application**:
+**Create Service** → **Application**, on the same server:
 
-| Setting            | Value                                                     |
-| ------------------ | --------------------------------------------------------- |
-| Source             | GitHub, `dlsu-lscs/lscs-tech-dashboard`, branch `dev`     |
-| Build type         | Dockerfile                                                |
-| Dockerfile path    | `apps/api/Dockerfile`                                     |
-| Build context      | `.` (the repo root, because it needs `packages/shared`)   |
-| Command (Advanced) | `sh -c "node src/db/migrate.ts && node src/server.ts"`    |
+| Setting                         | Value                                                 |
+| ------------------------------- | ----------------------------------------------------- |
+| Provider                        | Git, `https://github.com/dlsu-lscs/lscs-tech-dashboard`, branch `dev` |
+| Build Path                      | `/`                                                   |
+| Build type                      | Dockerfile                                            |
+| Docker File                     | `apps/api/Dockerfile`                                 |
+| Docker Context Path             | `.` **typed in**                                      |
+| Command (Advanced)              | `sh -c "node src/db/migrate.ts && node src/server.ts"` |
 
-The command applies database changes before each start. That's fine for a dev environment. For production, run migrations as a separate step with their own database account, so the app's account can't change tables (see `TECH_SPEC.md`).
+- **Type the `.` in Docker Context Path.** Left empty, Dokploy builds from the Dockerfile's own folder, and the build fails with "not found" for `package.json` and `packages/shared`.
+- The command applies database changes before each start. That's fine for dev. For production, run migrations as a separate step with their own database account (see `TECH_SPEC.md`).
 
-**Environment:**
+**Environment** (the main Environment box, not build-time arguments):
 
 ```env
-DATABASE_URL=<internal URL from step 3>
+DATABASE_URL=<Internal Connection URL from step 2>
 BETTER_AUTH_SECRET=<openssl rand -base64 32>
-BETTER_AUTH_URL=https://tech.app.dlsu-lscs.org
-GOOGLE_CLIENT_ID=<from step 2>
-GOOGLE_CLIENT_SECRET=<from step 2>
+BETTER_AUTH_URL=https://tech.dev.app.dlsu-lscs.org
+GOOGLE_CLIENT_ID=<from step 1>
+GOOGLE_CLIENT_SECRET=<from step 1>
 INTEGRATIONS=
 ```
 
-Keep `INTEGRATIONS=` even though it's empty. Without it, the API assumes LSCS Core, GitHub and Discord are all on, and refuses to start without their settings. Each one is turned on later by adding its name and its settings from `.env.example`.
+Keep `INTEGRATIONS=` even though it's empty. Without it, the API assumes LSCS Core, GitHub and Discord are all on, and refuses to start without their settings. Environment changes apply on the next **Deploy**.
 
 **Domain:**
 
-| Host                     | Path   | Container port | Strip path | HTTPS               |
-| ------------------------ | ------ | -------------- | ---------- | ------------------- |
-| `tech.app.dlsu-lscs.org` | `/api` | 4000           | Off        | On, Let's Encrypt   |
+| Field             | Value                        |
+| ----------------- | ---------------------------- |
+| Host              | `tech.dev.app.dlsu-lscs.org` |
+| Path              | `/api`                       |
+| Internal Path     | `/api`                       |
+| Strip Path        | Off                          |
+| Container Port    | `4000`                       |
+| HTTPS             | On, Let's Encrypt            |
+| Custom Entrypoint | Off                          |
 
-Strip path must be off, because the API's routes start with `/api`.
+Internal Path must also be `/api`, because the API's routes start with it.
 
-## 5. Web app
+## 4. Web app
 
-**Create Service** → **Application**, from the same repo and branch:
+**Create Service** → **Application**, on the same server and from the same repo and branch:
 
-- Dockerfile path: `apps/web/Dockerfile`
-- Build context: `.`
+- Build Path `/`, Docker File `apps/web/Dockerfile`, Docker Context Path `.` typed in
 - Environment: none
-- Domain: `tech.app.dlsu-lscs.org`, path `/`, port 3000, HTTPS on
+- Domain: the same host, Path `/`, Internal Path `/`, Container Port `3000`, HTTPS on, Custom Entrypoint off
 
-## 6. First sign-in
+## 5. First sign-in
 
-1. In the API's **terminal** in Dokploy, create the officer year and the first division head. Use the real dates:
+In the **API** app, open its **terminal** and run, with your DLSU email and the real dates:
 
-   ```bash
-   node src/db/setup.ts --email you@dlsu.edu.ph --name "Your Name" \
-     --year "41st LSCS" --from 2026-10-01 --to 2027-09-30 \
-     --term "Term 2,2027-01-04,2027-04-10"
+```bash
+cd /app/apps/api
+node src/db/migrate.ts
+node src/db/setup.ts --email you@dlsu.edu.ph --name "Your Name" \
+  --year "41st LSCS" --from 2026-10-01 --to 2027-09-30 \
+  --term "Term 2,2027-01-04,2027-04-10"
+```
+
+Then open the address and sign in with Google. In **Admin**, add members and teams.
+
+## 6. GitHub: projects, issues, reviews and sprints
+
+1. **Create a GitHub App** in **dlsu-lscs → Settings → Developer settings → GitHub Apps**:
+   - Webhook URL: `https://tech.dev.app.dlsu-lscs.org/api/v1/webhooks/github`, with a random webhook secret
+   - Repository permissions: Issues **Read-only**, Pull requests **Read-only**, Metadata **Read-only**. Nothing else.
+   - Organization permissions: Projects **Read-only**, for sprints
+   - Events: Issues, Pull request, Pull request review
+   - Installable only on this account
+2. Note its **App ID**, and generate a **private key** at the bottom of its General page.
+3. **Install** it on `dlsu-lscs` with **Only select repositories**, choosing the project repos.
+4. Add to the API's environment, then **Deploy**:
+
+   ```env
+   INTEGRATIONS=github
+   GITHUB_APP_ID=<App ID>
+   GITHUB_APP_PRIVATE_KEY=<the .pem file on one line, with \n at each line break>
+   GITHUB_WEBHOOK_SECRET=<the webhook secret>
    ```
 
-2. Open `https://tech.app.dlsu-lscs.org` and sign in with Google.
-3. In **Admin**, add members, then create teams and projects.
+5. Fill the dashboard in the API's terminal:
 
-The server starts empty. Data from `npm run snapshot` stays on the computer that made it.
+   ```bash
+   cd /app/apps/api
+   node src/db/import-github.ts
+   ```
+
+   It adds LSCS's projects from `src/db/lscs-projects.ts`, connects their repos, and reads their full history from GitHub, which takes about 10 minutes. It's safe to run again: it only adds what's missing and never deletes. Add `--stories` to also turn GitHub stories into deliverables with no owner or date, so leads can give each one an owner and a date. Without it, stories wait on each project page under "New stories on GitHub".
+
+After that, GitHub stays up to date through webhooks and an hourly check.
 
 ## After that
 
 - **Updates:** turn on **Autodeploy** for both apps, so merging into `dev` redeploys them.
 - **Before real member data goes in:** set up backups in the database's **Backups** tab, saved to LSCS's Garage storage, and restore one to check it works.
-- **Problems:** check the app's **Logs** tab. A missing or wrong setting is named there, without its value.
+
+## When something is wrong
+
+| What you see | Usual cause |
+| --- | --- |
+| Traefik's plain "404 page not found" | The services are on a different server than the address points to, or the domain has Custom Entrypoint on, or Traefik has no file for the app (check **Traefik File System**) |
+| 502 Bad Gateway on `/api` | The API isn't running. Check its **Logs** tab |
+| 500 on `/api` with no `x-request-id` header | The request reached the web app, because the API's domain is missing or has a different host |
+| `Missing or invalid settings: ...` in the API's logs | The environment didn't reach the API: wrong app, wrong box, or not redeployed |
+| "Continue with Google" fails with a 500 | The database tables don't exist yet. Run `node src/db/migrate.ts` |
+| `Cannot find module` in the terminal | The terminal isn't in `/app/apps/api`, or it's the web app's terminal |

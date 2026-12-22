@@ -56,6 +56,7 @@ export function Integrations() {
             <Form submit="Connect" onSubmit={(values) => request('POST', '/admin/repos', values)}>
               <TextField
                 label="Repo"
+                hint="Its whole history is read at the next hourly check."
                 name="fullName"
                 placeholder="dlsu-lscs/repo-name"
                 required

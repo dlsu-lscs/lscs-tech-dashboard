@@ -13,6 +13,7 @@ Shows LSCS leaders who owns each project deliverable, when it's due, and what is
 
 - Install: `npm ci`
 - Database: `npm run db:up`, `npm run db:migrate`, `npm run db:seed` (erases local data)
+- Fill a deployed dashboard from GitHub: `node src/db/import-github.ts` in the API's terminal (see `docs/deploy-dokploy.md`)
 - Run: `npm run dev:api` and `npm run dev:web`
 - Everything CI checks: `npm run check`, then `npm run test:e2e`
 - One API test file: `npx vitest run follow-ups` in `apps/api`
