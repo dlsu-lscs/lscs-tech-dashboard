@@ -1,0 +1,357 @@
+import { z } from 'zod';
+
+// Request bodies. The API validates with these, and forms reuse them.
+
+const text = (max: number) => z.string().trim().min(1).max(max);
+const day = z.iso.date();
+const id = z.uuid();
+const optionalUrl = z
+  .union([z.literal(''), z.url({ protocol: /^https?$/ })])
+  .transform((v) => v || null);
+
+export const PROJECT_STAGES = ['proposed', 'active', 'paused', 'live', 'stopped'] as const;
+export const DECISIONS = ['help', 'cut_scope', 'move_date', 'reassign'] as const;
+export const OUTCOMES = [
+  'stuck',
+  'busy',
+  'not_interested',
+  'smaller_commitment',
+  'reassigned',
+  'no_change',
+] as const;
+
+export const newProject = z.object({
+  name: text(80),
+  slug: z
+    .string()
+    .regex(/^[a-z0-9]+(-[a-z0-9]+)*$/)
+    .max(60),
+  summary: z.string().trim().max(500).default(''),
+});
+export const projectNotes = z.object({
+  summary: z.string().trim().max(500),
+  works: z.string().trim().max(4000),
+  missing: z.string().trim().max(4000),
+  liveUrl: optionalUrl,
+  docsUrl: optionalUrl,
+  handoffUrl: optionalUrl,
+});
+export const projectAssignment = z.object({ teamId: id, leadId: id });
+export const stageChange = z.object({ stage: z.enum(PROJECT_STAGES), reason: text(500) });
+
+const issueIds = z.array(z.number().int().positive()).max(50);
+export const newDeliverable = z.object({
+  title: text(200),
+  ownerId: id,
+  headId: id,
+  dueOn: day,
+  /** GitHub issues to link, when this comes from a story there. */
+  issueIds: issueIds.default([]),
+});
+export const newOffer = z.object({ ownerId: id, dueOn: day });
+export const acceptance = z.discriminatedUnion('accept', [
+  z.object({ accept: z.literal(true) }),
+  z.object({ accept: z.literal(false), note: text(500) }),
+]);
+export const weeklyUpdate = z.object({
+  progress: z.enum(['on_track', 'at_risk', 'ready']),
+  note: z.string().trim().max(1000).default(''),
+});
+export const completion = z.discriminatedUnion('done', [
+  z.object({ done: z.literal(true) }),
+  z.object({ done: z.literal(false), note: text(1000) }),
+]);
+export const extension = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('extension'), dueOn: day, reason: text(500) }),
+  // No reason on purpose. Personal and health details must never be stored.
+  z.object({ kind: z.literal('emergency'), dueOn: day }),
+]);
+export const blocker = z.object({ reason: text(500) });
+export const decision = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('help'), note: text(1000) }),
+  z.object({ kind: z.literal('cut_scope'), note: text(1000) }),
+  z.object({ kind: z.literal('move_date'), note: text(1000), dueOn: day }),
+  z.object({ kind: z.literal('reassign'), note: text(1000), ownerId: id, dueOn: day }),
+]);
+export const linkedIssues = z.object({ issueIds });
+
+export const followUpAction = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('complete'), outcome: z.enum(OUTCOMES), note: text(1000) }),
+  z.object({ action: z.literal('skip'), note: text(1000) }),
+  z.object({ action: z.literal('dismiss'), note: text(1000) }),
+]);
+export const followUpResponse = z.object({ response: text(1000), disputed: z.boolean() });
+
+const range = { startsOn: day, endsOn: day };
+export const examMode = z
+  .object(range)
+  .refine((v) => v.startsOn <= v.endsOn, 'The end date is before the start date.');
+export const newOfficerYear = z.object({
+  name: text(60),
+  ...range,
+  terms: z
+    .array(z.object({ name: text(60), ...range }))
+    .min(1)
+    .max(4),
+});
+export const team = z.object({
+  name: text(60),
+  currentWork: z.string().trim().max(300).default(''),
+  discordChannelId: z.string().regex(/^\d*$/).max(30).default(''),
+  leadId: id,
+  memberIds: z.array(id).max(60),
+});
+const githubLogin = z
+  .string()
+  .trim()
+  .regex(/^[a-zA-Z0-9-]*$/, 'A GitHub username has only letters, numbers and dashes.')
+  .max(39);
+/** Added by hand while LSCS Core isn't connected. */
+export const newMembers = z.object({
+  head: z.boolean(),
+  members: z
+    .array(
+      z.object({
+        name: text(100),
+        email: z
+          .email('That isn’t an email address.')
+          .trim()
+          .toLowerCase()
+          .refine((email) => email.endsWith('@dlsu.edu.ph'), 'Use their DLSU email.'),
+        githubLogin: githubLogin.default(''),
+      }),
+    )
+    .min(1)
+    .max(100)
+    .refine(
+      (members) => new Set(members.map((m) => m.email)).size === members.length,
+      'The same email is in the list twice.',
+    ),
+});
+export const personAccess = z.object({ active: z.boolean() });
+export const accountLinks = z.object({
+  githubLogin,
+  discordUserId: z.string().trim().regex(/^\d*$/).max(30),
+});
+export const discordDms = z.object({ enabled: z.boolean() });
+export const roles = z.object({ divisionHead: z.boolean(), admin: z.boolean() });
+export const coreSync = z.object({ confirmed: z.boolean() });
+export const repo = z.object({ fullName: z.string().regex(/^dlsu-lscs\/[\w.-]+$/), projectId: id });
+export const sprintFilter = z.object({ project: text(60).optional() });
+
+// Responses.
+
+export type Stage = (typeof PROJECT_STAGES)[number];
+export type Decision = (typeof DECISIONS)[number];
+export type Outcome = (typeof OUTCOMES)[number];
+/** `in_progress` is all that people outside a deliverable see, so nobody's late work is public. */
+export type Status =
+  | 'done'
+  | 'not_ready'
+  | 'ready'
+  | 'late'
+  | 'blocked'
+  | 'at_risk'
+  | 'due_soon'
+  | 'on_track'
+  | 'in_progress';
+
+export interface PersonRef {
+  id: string;
+  name: string;
+}
+export interface DeliverableSummary {
+  id: string;
+  title: string;
+  project: { id: string; slug: string; name: string };
+  owner: PersonRef | null;
+  head: PersonRef;
+  acceptance: 'pending' | 'accepted' | 'declined';
+  dueOn: string | null;
+  originalDueOn: string | null;
+  timesMoved: number;
+  status: Status;
+  blockedReason: string | null;
+  needsDecision: boolean;
+}
+export interface HistoryItem {
+  at: string;
+  by: string;
+  kind: 'update' | 'date' | 'blocked' | 'unblocked' | 'decision';
+  text: string;
+}
+export interface IssueRef {
+  id: number;
+  label: string;
+  title: string;
+  url: string;
+  open: boolean;
+}
+export interface DeliverableDetail extends DeliverableSummary {
+  declineNote: string | null;
+  openBlockerId: string | null;
+  extensionsLeft: number;
+  issues: IssueRef[];
+  history: HistoryItem[];
+  can: {
+    accept: boolean;
+    update: boolean;
+    block: boolean;
+    decide: boolean;
+    complete: boolean;
+    offer: boolean;
+    linkIssues: boolean;
+  };
+}
+/** An open story on GitHub that nobody has added to the dashboard yet. */
+export interface NewStory {
+  title: string;
+  issues: IssueRef[];
+}
+/** `no_end_date` can't be judged, because nothing says when its issues were due. */
+export type SprintPhase = 'current' | 'no_end_date' | 'ended' | 'upcoming';
+/** What became of an issue in one sprint. `moved` means it was taken out before the end. */
+export type TicketState = 'open' | 'done' | 'missed' | 'moved' | 'dropped';
+export interface Ticket extends IssueRef {
+  state: TicketState;
+  assigned: boolean;
+  /** Empty when the issue was missed and the viewer isn't involved. */
+  assignees: string[];
+  /** Another sprint it's in now. */
+  nowIn: string | null;
+  finishedOn: string | null;
+  /** Other sprints that ended before this was finished. */
+  missedIn: string[];
+}
+export interface SprintView {
+  id: string;
+  title: string;
+  source: string;
+  url: string;
+  startsOn: string | null;
+  endsOn: string | null;
+  /** The first end date, if it has changed since. */
+  movedFrom: string | null;
+  phase: SprintPhase;
+  tickets: Ticket[];
+}
+export interface ProjectSprints {
+  project: { id: string; slug: string; name: string; stage: Stage };
+  sprints: SprintView[];
+  /** Issues missed in at least one sprint that are still open. Each counts once. */
+  missedOpen: number;
+  /**
+   * Set when an active project has no running sprint with issues in it, and none coming up.
+   * Never set in exam mode, or when project boards couldn't be read.
+   */
+  noneRunning: { last: { title: string; endedOn: string } | null } | null;
+  unplanned: { count: number; tickets: Ticket[] };
+}
+export interface SprintOverview {
+  projects: ProjectSprints[];
+  /** Projects with no sprints on GitHub. */
+  without: ProjectSprints['project'][];
+  boardsRead: boolean;
+  githubSyncedAt: string | null;
+  githubStale: boolean;
+}
+export interface ProjectSummary {
+  id: string;
+  slug: string;
+  name: string;
+  summary: string;
+  stage: Stage;
+  team: string | null;
+  lead: PersonRef | null;
+  liveUrl: string | null;
+  next: { title: string; dueOn: string } | null;
+  newStories: number;
+}
+export interface WaitingReview {
+  id: number;
+  title: string;
+  url: string;
+  repo: string;
+  waitingHours: number;
+}
+export interface ProjectDetail extends ProjectSummary {
+  works: string;
+  missing: string;
+  notesUpdatedAt: string | null;
+  notesNeedChecking: boolean;
+  docsUrl: string | null;
+  handoffUrl: string | null;
+  deliverables: DeliverableSummary[];
+  reviews: WaitingReview[];
+  stories: NewStory[];
+  githubSyncedAt: string | null;
+  githubStale: boolean;
+  can: { edit: boolean; propose: boolean; changeStage: boolean };
+}
+export interface TeamSummary {
+  id: string;
+  name: string;
+  currentWork: string;
+  activeProject: string | null;
+  lead: PersonRef | null;
+  members: PersonRef[];
+  discordChannelId: string | null;
+}
+export interface Projects {
+  activeLimit: number;
+  projects: ProjectSummary[];
+  teams: TeamSummary[];
+}
+export interface Me {
+  id: string;
+  name: string;
+  officerYear: string;
+  roles: { lead: boolean; head: boolean; divisionHead: boolean; admin: boolean };
+  examMode: { startsOn: string; endsOn: string } | null;
+  commitments: DeliverableSummary[];
+  keptThisYear: number;
+  extensionsLeft: number;
+  extensionsPerTerm: number;
+  /** `enabled` is false while Discord pings are turned off. */
+  discord: { enabled: boolean; linked: boolean; dms: boolean };
+  githubLogin: string | null;
+}
+export interface FollowUp {
+  id: string;
+  step: 1 | 2 | 3;
+  person: PersonRef;
+  handler: PersonRef;
+  deliverable: { id: string; title: string; project: string };
+  dueOn: string;
+  status: 'open' | 'done' | 'skipped' | 'dismissed';
+  outcome: Outcome | null;
+  note: string | null;
+  memberResponse: string | null;
+  disputed: boolean;
+  openedAt: string;
+  mine: boolean;
+  canHandle: boolean;
+  draft: string | null;
+}
+export interface Integration {
+  name: 'core' | 'github' | 'discord';
+  enabled: boolean;
+  lastSuccessAt: string | null;
+  lastError: string | null;
+}
+export interface AdminPerson extends PersonRef {
+  position: string | null;
+  committee: string | null;
+  active: boolean;
+  githubLogin: string | null;
+  discordUserId: string | null;
+  divisionHead: boolean;
+  admin: boolean;
+}
+/** RFC 9457 */
+export interface Problem {
+  title: string;
+  status: number;
+  requestId: string;
+  fields?: Record<string, string>;
+}

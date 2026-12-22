@@ -1,0 +1,233 @@
+import { and, eq, inArray, isNull, lte, sql } from 'drizzle-orm';
+import type { Octokit } from 'octokit';
+import { z } from 'zod';
+import type { Database } from '../db/client.ts';
+import * as t from '../db/schema.ts';
+import { addDays } from '../time.ts';
+
+/** Saved with a sync that couldn't open project boards, so pages can say so. */
+export const BOARDS_NOT_READ = 'Project boards couldn’t be read, so their sprints are missing.';
+
+/** Other milestones group work by feature, so only ones that call themselves a sprint count. */
+export const isSprint = (title: string) => /\bsprints?\b/i.test(title);
+
+const BOARD_FIELDS = `
+  projectItems(first: 10) {
+    nodes {
+      project { title url }
+      fieldValues(first: 30) {
+        nodes {
+          ... on ProjectV2ItemFieldIterationValue {
+            iterationId title startDate duration
+            field { ... on ProjectV2IterationField { id } }
+          }
+        }
+      }
+    }
+  }`;
+const query = (withBoards: boolean) => `
+  query($owner: String!, $repo: String!, $after: String) {
+    repository(owner: $owner, name: $repo) {
+      issues(first: 50, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          fullDatabaseId closedAt stateReason updatedAt
+          assignees(first: 10) { nodes { login } }
+          milestone { number title dueOn closedAt url }
+          ${withBoards ? BOARD_FIELDS : ''}
+        }
+      }
+    }
+  }`;
+
+const iteration = z.object({
+  iterationId: z.string(),
+  title: z.string(),
+  startDate: z.iso.date(),
+  duration: z.number().int().positive(),
+  field: z.object({ id: z.string() }),
+});
+const issue = z.object({
+  fullDatabaseId: z.coerce.number().int(),
+  closedAt: z.coerce.date().nullable(),
+  stateReason: z.string().nullable(),
+  updatedAt: z.coerce.date(),
+  assignees: z.object({ nodes: z.array(z.object({ login: z.string() })) }),
+  milestone: z
+    .object({
+      number: z.number(),
+      title: z.string(),
+      dueOn: z.string().nullable(),
+      closedAt: z.coerce.date().nullable(),
+      url: z.url(),
+    })
+    .nullable(),
+  projectItems: z
+    .object({
+      nodes: z.array(
+        z.object({
+          project: z.object({ title: z.string(), url: z.url() }),
+          // Other kinds of fields come back empty.
+          fieldValues: z.object({ nodes: z.array(z.union([iteration, z.strictObject({})])) }),
+        }),
+      ),
+    })
+    .optional(),
+});
+type Issue = z.output<typeof issue>;
+const answer = z.object({
+  repository: z.object({
+    issues: z.object({
+      pageInfo: z.object({ hasNextPage: z.boolean(), endCursor: z.string().nullable() }),
+      nodes: z.array(issue),
+    }),
+  }),
+});
+
+async function read(octokit: Octokit, at: { owner: string; repo: string }, withBoards: boolean) {
+  const issues: Issue[] = [];
+  let after: string | null = null;
+  do {
+    const page = answer.parse(await octokit.graphql(query(withBoards), { ...at, after }));
+    issues.push(...page.repository.issues.nodes);
+    const { hasNextPage, endCursor } = page.repository.issues.pageInfo;
+    after = hasNextPage ? endCursor : null;
+  } while (after);
+  return issues;
+}
+
+/** True when GitHub refused only because we aren't allowed to see project boards. */
+const notAllowed = (error: unknown) => {
+  const { errors } = z
+    .object({ errors: z.array(z.object({ type: z.string().optional() })).min(1) })
+    .catch({ errors: [{}] })
+    .parse(error);
+  return errors.every((e) => e.type === 'INSUFFICIENT_SCOPES' || e.type === 'FORBIDDEN');
+};
+
+type NewSprint = typeof t.sprints.$inferInsert;
+function sprintsOf(i: Issue, repo: { id: number; fullName: string }): NewSprint[] {
+  const found: NewSprint[] = [];
+  if (i.milestone && isSprint(i.milestone.title)) {
+    const { number, title, dueOn, closedAt, url } = i.milestone;
+    found.push({
+      id: `milestone:${repo.id}:${number}`,
+      kind: 'milestone',
+      title,
+      source: repo.fullName.split('/')[1] ?? repo.fullName,
+      url,
+      startsOn: null,
+      endsOn: dueOn?.slice(0, 10) ?? null, // GitHub keeps a date here, with a time that means nothing.
+      closedAt,
+    });
+  }
+  for (const { project, fieldValues } of i.projectItems?.nodes ?? []) {
+    for (const value of fieldValues.nodes) {
+      if (!('iterationId' in value)) continue;
+      found.push({
+        id: `board:${value.field.id}:${value.iterationId}`,
+        kind: 'board',
+        title: value.title,
+        source: project.title,
+        url: project.url,
+        startsOn: value.startDate,
+        endsOn: addDays(value.startDate, value.duration - 1),
+        closedAt: null,
+      });
+    }
+  }
+  return found;
+}
+
+async function save(
+  db: Database,
+  repo: { id: number; fullName: string },
+  issues: Issue[],
+  kinds: ('board' | 'milestone')[],
+  now: Date,
+) {
+  await db.transaction(async (tx) => {
+    const known = new Set(
+      (await tx.select({ id: t.issues.id }).from(t.issues).where(eq(t.issues.repoId, repo.id))).map(
+        (row) => row.id,
+      ),
+    );
+    const sprints = new Map<string, NewSprint>();
+    const current = new Set<string>();
+    for (const i of issues) {
+      if (!known.has(i.fullDatabaseId)) continue; // Opened a moment ago. The next sync has it.
+      await tx
+        .update(t.issues)
+        .set({
+          assigneeLogins: i.assignees.nodes.map((a) => a.login),
+          closedAt: i.closedAt,
+          dropped: i.stateReason === 'NOT_PLANNED' || i.stateReason === 'DUPLICATE',
+        })
+        .where(and(eq(t.issues.id, i.fullDatabaseId), lte(t.issues.updatedAt, i.updatedAt)));
+      for (const sprint of sprintsOf(i, repo)) {
+        sprints.set(sprint.id, sprint);
+        current.add(`${sprint.id} ${i.fullDatabaseId}`);
+      }
+    }
+    for (const sprint of sprints.values()) {
+      await tx
+        .insert(t.sprints)
+        .values({ ...sprint, firstEndsOn: sprint.endsOn })
+        .onConflictDoUpdate({
+          target: t.sprints.id,
+          set: {
+            ...sprint,
+            firstEndsOn: sql`coalesce(${t.sprints.firstEndsOn}, excluded.first_ends_on)`,
+          },
+        });
+    }
+    for (const key of current) {
+      const [sprintId = '', issueId = ''] = key.split(' ');
+      await tx
+        .insert(t.sprintIssues)
+        .values({ sprintId, issueId: Number(issueId), addedAt: now })
+        .onConflictDoUpdate({
+          target: [t.sprintIssues.sprintId, t.sprintIssues.issueId],
+          set: { leftAt: null },
+        });
+    }
+    // Only for the kinds that were read. Not seeing a board doesn't mean its issues left.
+    const before = await tx
+      .select({ sprintId: t.sprintIssues.sprintId, issueId: t.sprintIssues.issueId })
+      .from(t.sprintIssues)
+      .innerJoin(t.sprints, eq(t.sprints.id, t.sprintIssues.sprintId))
+      .innerJoin(t.issues, eq(t.issues.id, t.sprintIssues.issueId))
+      .where(
+        and(
+          eq(t.issues.repoId, repo.id),
+          inArray(t.sprints.kind, kinds),
+          isNull(t.sprintIssues.leftAt),
+        ),
+      );
+    for (const { sprintId, issueId } of before) {
+      if (current.has(`${sprintId} ${issueId}`)) continue;
+      await tx
+        .update(t.sprintIssues)
+        .set({ leftAt: now })
+        .where(and(eq(t.sprintIssues.sprintId, sprintId), eq(t.sprintIssues.issueId, issueId)));
+    }
+  });
+}
+
+/** Copies which sprints a repo's issues are in. Returns whether project boards could be read. */
+export async function syncSprints(
+  db: Database,
+  octokit: Octokit,
+  at: { owner: string; repo: string },
+  repo: { id: number; fullName: string },
+  now = new Date(),
+): Promise<boolean> {
+  try {
+    await save(db, repo, await read(octokit, at, true), ['board', 'milestone'], now);
+    return true;
+  } catch (error) {
+    if (!notAllowed(error)) throw error;
+    await save(db, repo, await read(octokit, at, false), ['milestone'], now);
+    return false;
+  }
+}

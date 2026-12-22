@@ -1,0 +1,41 @@
+{
+  "name": "lscs-tech-dashboard",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=26 <27"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "db:up": "docker compose up -d --wait db",
+    "db:generate": "npm run db:generate -w @lscs/api",
+    "db:migrate": "npm run db:migrate -w @lscs/api",
+    "db:seed": "npm run db:seed -w @lscs/api",
+    "dev:api": "npm run dev -w @lscs/api",
+    "dev:web": "npm run dev -w @lscs/web",
+    "build": "npm run build -w @lscs/web",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "npm run test --workspaces --if-present",
+    "check": "npm run format:check && npm run lint && npm run typecheck && npm test && npm run build",
+    "test:e2e": "node scripts/e2e.mjs",
+    "setup": "npm run setup -w @lscs/api --",
+    "dev:session": "npm run dev:session -w @lscs/api --",
+    "snapshot": "node scripts/snapshot-github.mjs",
+    "db:seed:real": "npm run db:seed:real -w @lscs/api",
+    "refresh": "npm run refresh -w @lscs/api"
+  },
+  "devDependencies": {
+    "@types/node": "^26.0.0",
+    "eslint": "^10.17.0",
+    "prettier": "^3.10.3",
+    "typescript": "~6.0.0",
+    "typescript-eslint": "^8.76.0",
+    "vitest": "^5.1.2"
+  }
+}

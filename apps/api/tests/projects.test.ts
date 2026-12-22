@@ -1,0 +1,162 @@
+import { eq } from 'drizzle-orm';
+import { afterAll, beforeEach, expect, test } from 'vitest';
+import * as t from '../src/db/schema.ts';
+import { call, close, db, reset, type World } from './world.ts';
+
+let world: World;
+beforeEach(async () => {
+  world = await reset();
+});
+afterAll(close);
+
+/** A proposed project with its own team, ready to be activated. */
+async function project(slug: string) {
+  const [team] = await db
+    .insert(t.teams)
+    .values({ officerYearId: world.year.id, name: slug })
+    .returning();
+  const [row] = await db.insert(t.projects).values({ slug, name: slug }).returning();
+  if (!team || !row) throw new Error('setup failed');
+  await db.insert(t.projectAssignments).values({
+    projectId: row.id,
+    officerYearId: world.year.id,
+    teamId: team.id,
+    leadId: world.ids.lead2,
+  });
+  return row;
+}
+const stage = (id: string, to: string, who: Parameters<typeof call>[0] = 'boss') =>
+  call(who, 'PATCH', `/projects/${id}/stage`, { stage: to, reason: 'Planned at kickoff' });
+
+test('a fourth project can’t start, even when two people try at the same moment', async () => {
+  const [a, b, c] = [await project('a'), await project('b'), await project('c')];
+  expect((await stage(a.id, 'active')).status).toBe(204);
+  const results = await Promise.all([stage(b.id, 'active'), stage(c.id, 'active')]);
+  expect(results.map((r) => r.status).sort()).toEqual([204, 409]);
+  const active = await db.query.projects.findMany({ where: eq(t.projects.stage, 'active') });
+  expect(active).toHaveLength(3);
+
+  await stage(world.project.id, 'paused');
+  const refused = results[0]?.status === 409 ? b : c;
+  expect((await stage(refused.id, 'active')).status).toBe(204);
+});
+
+test('only the division head changes a stage, and a reason is required and kept', async () => {
+  for (const who of ['ana', 'lead', 'head', 'admin'] as const) {
+    expect((await stage(world.project.id, 'paused', who)).status).toBe(403);
+  }
+  expect(
+    (
+      await call('boss', 'PATCH', `/projects/${world.project.id}/stage`, {
+        stage: 'paused',
+        reason: '',
+      })
+    ).status,
+  ).toBe(400);
+  await stage(world.project.id, 'paused');
+  await stage(world.project.id, 'paused'); // sent twice
+  expect(await db.query.projectStageChanges.findMany()).toMatchObject([
+    { fromStage: 'active', toStage: 'paused', reason: 'Planned at kickoff' },
+  ]);
+});
+
+test('a project needs a team and a lead, and a team has one active project', async () => {
+  const created = await call('boss', 'POST', '/projects', { name: 'Align', slug: 'align' });
+  expect(created.status).toBe(200);
+  expect((await call('boss', 'POST', '/projects', { name: 'Again', slug: 'align' })).status).toBe(
+    409,
+  );
+  const row = await db.query.projects.findFirst({ where: eq(t.projects.slug, 'align') });
+  const id = row?.id ?? '';
+  expect((await stage(id, 'active')).status).toBe(409);
+  const assign = (teamId: string, leadId: string) =>
+    call('boss', 'PUT', `/projects/${id}/assignment`, { teamId, leadId });
+  expect((await assign(world.team.id, world.ids.lead2)).status).toBe(409); // not on that team
+  expect((await assign(world.team.id, world.ids.lead)).status).toBe(204);
+  expect((await stage(id, 'active')).body.title).toContain('already working on CCS Vault');
+  expect((await assign(world.team2.id, world.ids.lead2)).status).toBe(204);
+  expect((await stage(id, 'active')).status).toBe(204);
+});
+
+test('notes are edited by the lead or division head, and links must be web addresses', async () => {
+  const notes = {
+    summary: '',
+    works: 'Sign-in',
+    missing: 'Search',
+    liveUrl: '',
+    docsUrl: 'https://docs.example/vault',
+    handoffUrl: '',
+  };
+  const save = (who: Parameters<typeof call>[0], over = {}) =>
+    call(who, 'PUT', `/projects/${world.project.id}/notes`, { ...notes, ...over });
+  expect((await save('ana')).status).toBe(403);
+  expect((await save('lead2')).status).toBe(403);
+  expect((await save('lead', { liveUrl: 'javascript:alert(1)' })).status).toBe(400);
+  expect((await save('lead')).status).toBe(204);
+  expect((await call('outsider', 'GET', '/projects/vault')).body).toMatchObject({
+    works: 'Sign-in',
+    docsUrl: 'https://docs.example/vault',
+    liveUrl: null,
+    notesNeedChecking: false,
+  });
+});
+
+test('every team is listed, including what a team without a project is doing', async () => {
+  const save = (who: Parameters<typeof call>[0]) =>
+    call(who, 'PUT', `/admin/teams/${world.team2.id}`, {
+      name: 'Team 2',
+      currentWork: 'Supports live systems',
+      leadId: world.ids.lead2,
+      memberIds: [world.ids.outsider],
+    });
+  expect((await save('lead2')).status).toBe(403);
+  expect((await save('admin')).status).toBe(204);
+  const { teams } = (await call('ana', 'GET', '/projects')).body;
+  expect(teams).toMatchObject([
+    { name: 'Team 1', activeProject: 'CCS Vault' },
+    { name: 'Team 2', activeProject: null, currentWork: 'Supports live systems' },
+  ]);
+});
+
+test('admins can’t give out roles, and nobody can lock themselves out', async () => {
+  const roles = (who: Parameters<typeof call>[0], id: string, body: object) =>
+    call(who, 'PUT', `/admin/people/${id}/roles`, body);
+  expect((await roles('admin', world.ids.admin, { divisionHead: true, admin: true })).status).toBe(
+    403,
+  );
+  expect((await roles('boss', world.ids.boss, { divisionHead: false, admin: false })).status).toBe(
+    409,
+  );
+  expect((await roles('boss', world.ids.ben, { divisionHead: false, admin: true })).status).toBe(
+    204,
+  );
+  expect((await call('ben', 'GET', '/admin/people')).status).toBe(200);
+  expect((await call('ana', 'GET', '/admin/people')).status).toBe(403);
+});
+
+test('the next officer year starts empty, and roles don’t carry over', async () => {
+  const year = {
+    name: '42nd LSCS',
+    startsOn: '2027-10-01',
+    endsOn: '2028-09-30',
+    terms: [{ name: 'Term 1', startsOn: '2027-10-04', endsOn: '2027-12-18' }],
+  };
+  expect((await call('admin', 'POST', '/admin/officer-years', year)).status).toBe(403);
+  expect(
+    (
+      await call('boss', 'POST', '/admin/officer-years', {
+        ...year,
+        terms: [{ name: 'T', startsOn: '2027-01-01', endsOn: '2027-02-01' }],
+      })
+    ).status,
+  ).toBe(409);
+  expect((await call('boss', 'POST', '/admin/officer-years', year)).status).toBe(204);
+  const { setNow, at } = await import('./world.ts');
+  setNow(at('10-05'));
+  expect((await call('boss', 'GET', '/me')).body).toMatchObject({
+    officerYear: '42nd LSCS',
+    roles: { divisionHead: true },
+  });
+  expect((await call('admin', 'GET', '/me')).body.roles.admin).toBe(false);
+  expect((await call('head', 'GET', '/me')).body.roles.head).toBe(false);
+});

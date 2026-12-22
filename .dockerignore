@@ -1,0 +1,10 @@
+**/node_modules
+**/.next
+.git
+.claude
+.env
+.env.*
+**/tests
+**/cypress*
+*.md
+apps/api/data
