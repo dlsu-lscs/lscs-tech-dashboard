@@ -143,10 +143,21 @@ export function createGithub(config: Config, fetchFn: Fetch = fetch) {
     verify: (payload: string, signature: string) => app.webhooks.verify(payload, signature),
 
     async addRepo(db: Db, fullName: string, projectId: string) {
-      const { octokit, at } = await forRepo(fullName).catch(() => {
-        throw conflict('The GitHub App can’t see that repo. Ask an org owner to add it.');
-      });
-      const data = repository.parse((await octokit.request('GET /repos/{owner}/{repo}', at)).data);
+      const data = await forRepo(fullName)
+        .then(
+          async ({ octokit, at }) => (await octokit.request('GET /repos/{owner}/{repo}', at)).data,
+        )
+        .then((found) => repository.parse(found))
+        .catch(async (error: unknown) => {
+          // GitHub answers a wrong App ID with "not found" too, so check the app itself first.
+          const appWorks =
+            !hasStatus(error) ||
+            (await app.octokit.request('GET /app').then(
+              () => true,
+              () => false,
+            ));
+          throw conflict(appWorks ? whyNot(error) : APP_REFUSED);
+        });
       await db
         .insert(t.repos)
         .values({ id: data.id, fullName: data.full_name, projectId })
@@ -157,6 +168,29 @@ export function createGithub(config: Config, fetchFn: Fetch = fetch) {
   };
 }
 export type Github = ReturnType<typeof createGithub>;
+
+/**
+ * Why a repo couldn't be connected, in words an admin can act on. GitHub's own message is never
+ * passed on, and nothing secret is in these.
+ */
+const APP_REFUSED = 'GitHub refused the app. Check GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY.';
+const hasStatus = (error: unknown) => typeof (error as { status?: unknown }).status === 'number';
+
+export function whyNot(error: unknown): string {
+  if (error instanceof z.ZodError) return 'GitHub’s answer wasn’t what the dashboard expected.';
+  const status = (error as { status?: unknown }).status;
+  if (typeof status !== 'number') {
+    // Signing in as the app fails before anything is sent when the key can't be read.
+    return 'The GitHub App’s private key can’t be used. Check GITHUB_APP_PRIVATE_KEY.';
+  }
+  if (status === 401) return APP_REFUSED;
+  if (status === 403)
+    return 'The GitHub App isn’t allowed to read that repo. Check its permissions.';
+  if (status === 404) {
+    return 'The GitHub App isn’t installed on that repo, or the repo doesn’t exist. Check the name, then ask an org owner to add the repo to the app.';
+  }
+  return `GitHub didn’t answer properly (${status}). Try again later.`;
+}
 
 /** Used while the GitHub integration is off. Nothing is read, and no event is accepted. */
 export const githubOff: Github = {
