@@ -165,7 +165,7 @@ The features share the same few records:
 - **One project:** deliverables by date, milestones, team, GitHub issues, reviews waiting, live site, what works, and what's missing
 - **Sprints, for projects that use them:** the current sprint, its issues by status and assignee, and what earlier sprints missed. A Sprints page shows this for every project
 
-**Project limit:** the tech division has at most **3 active projects** at a time, one team each. The other 2 teams handle other work, such as supporting live systems, reviews, and training.
+**Project limit:** the tech division has at most **5 active projects** at a time, one team each. It was 3, leaving 2 teams for other work such as supporting live systems, reviews, and training.
 
 A project is always in one stage: proposed, active, paused, live, or stopped. Only active projects count toward the limit.
 
@@ -178,9 +178,9 @@ A project is always in one stage: proposed, active, paused, live, or stopped. On
 - When something is late, the head chooses within 24 hours: help, cut scope, move the date, or reassign.
 
 **Done when**
-- [ ] A fourth project can't become active until another one goes live, pauses, or stops.
+- [ ] A project past the limit can't become active until another one goes live, pauses, or stops.
 - [ ] Every active project has one team and one lead.
-- [ ] All 5 teams are shown, including what the 2 teams without a project are working on.
+- [ ] All 5 teams are shown, including what any team without a project is working on.
 - [ ] Pausing or stopping a project requires a reason and keeps its history.
 - [ ] A deliverable without an owner or date shows as "not ready", never as on track.
 - [ ] The original date can't be changed. The dashboard counts every move and keeps the reason.
@@ -491,9 +491,9 @@ Only review speed has an earlier number to compare with. The other targets are s
 
 | Question | Who answers |
 |---|---|
-| Which 3 projects are active first, and which team has each? | Division lead |
-| What do the other 2 teams work on, and do teams rotate? | Division lead |
-| Which team builds the dashboard, and does it count as one of the 3 projects? | Division lead |
+| Which team has each of the 5 active projects? | Division lead |
+| Do teams rotate between projects each term? | Division lead |
+| Who maintains the dashboard? It isn't one of this term's 5 projects | Division lead |
 | When does next term start and end, and when are exams? | Division lead |
 | Do the heads agree to the deliverable rules and the 24-hour decision? | Heads |
 | Who can approve the GitHub App and Discord webhooks? | Org owners |
