@@ -119,7 +119,7 @@ Better Auth adds its own `user`, `session`, `account`, and `verification` tables
 **Sign-in**
 1. Better Auth handles Google sign-in and only accepts verified `dlsu.edu.ph` accounts, using its `hd` setting.
 2. The email must match an active person synced from Core. Otherwise, no account is created.
-3. Every request checks that the person is still active, so removing someone takes effect right after the next sync.
+3. Every request checks that the person is still active, so removing someone takes effect right after the next sync, within the hour.
 4. Sessions use secure cookies that scripts can't read. Google access is limited to name and email.
 
 **Who can do what**
@@ -137,8 +137,9 @@ Better Auth adds its own `user`, `session`, `account`, and `verification` tables
 | Manage teams, roles, and linked accounts | - | - | - | Yes | Yes |
 
 - Permissions are checked in the API for the specific record. Hiding a button isn't enough.
-- **Lead** comes from the team, because Core stores only one position per person.
-- **Division head** and **admin** are granted for one officer year and end with it.
+- **Head, division head and admin are roles that LSCS Core gives,** while it's connected. Core works them out from positions: the EVP for Technology is `division_head`, and the VPs and Deputy VPs of the Technology committees are `head`. Admins are given one by one. AVPs are not heads.
+- **Lead** comes from the team, because project roles stay in the dashboard.
+- Roles are kept for one officer year and end with it. While Core is off, the division head gives them in the Admin page.
 - Someone who opens a follow-up they can't see gets "not found", so the page doesn't reveal that it exists.
 
 ## API
@@ -179,11 +180,13 @@ Everything is under `/api/v1`, except sign-in (`/api/auth/*`).
 
 Every outside call has a 5-second timeout. If one fails, our own data is still saved and the last good copy stays in use.
 
-### LSCS Core: daily, 4 AM
+### LSCS Core: hourly
 
-- Reads members and committees with an API key owned by an LSCS role.
-- **Core's member ID is the student ID number,** and its member list includes contact numbers. The sync keeps only the name, email, position, and committee, and throws the rest away before saving or logging. People are matched by email.
-- **Safety check:** if Core returns nothing, or over 20% of people disappear at once, nobody is deactivated and an admin is told. At the yearly officer change, an admin confirms the sync by hand.
+- Core decides who can use the dashboard. The sync reads `GET /members` with the dashboard's own key, made on Core's Connected tools page.
+- **Everyone with a dashboard role in Core gets in,** and nobody else does. Officers in other divisions come back without one and are left out. Core's rules give the roles: `member` for AVPs, Committee Trainees and Junior Officers of Technology, `head` and `division_head` as above, and `admin` given to one person at a time. Regular members need `member` given to them, because Core returns only officers and people with a role.
+- Core's roles replace the year's roles in the dashboard, including any given there before Core was connected.
+- The sync keeps only the name, email, position, committee and roles, and throws the rest away before saving or logging. People are matched by email.
+- **Safety checks:** nobody is deactivated, and an admin is told, if Core returns nobody with a dashboard role, nobody with `division_head`, or over 20% of people disappear at once. At the yearly officer change, an admin confirms the sync by hand.
 
 ### GitHub: webhooks, plus an hourly check
 
@@ -212,7 +215,7 @@ These run inside the API. A PostgreSQL lock makes sure only one copy runs at a t
 | Handle saved GitHub events | Every minute |
 | Find what's due, late, blocked, or not updated | Hourly |
 | Check GitHub for missed changes | Hourly |
-| Sync people from Core | Daily, 4 AM |
+| Sync people and roles from Core | Hourly |
 | Post the summary | Saturday, 9 AM |
 | Delete follow-up records | When the officer year ends |
 
@@ -269,7 +272,7 @@ These run inside the API. A PostgreSQL lock makes sure only one copy runs at a t
 
 **Settings** (names only, real values in Bitwarden). The API refuses to start if one is missing.
 
-`DATABASE_URL`, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `CORE_API_URL`, `CORE_API_KEY`, `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_WEBHOOK_SECRET`, `DISCORD_BOT_TOKEN`, `DISCORD_HEADS_CHANNEL_ID`, `CORE_COMMITTEES`
+`DATABASE_URL`, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `CORE_API_URL`, `CORE_API_KEY`, `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_WEBHOOK_SECRET`, `DISCORD_BOT_TOKEN`, `DISCORD_HEADS_CHANNEL_ID`
 
 ## Build order
 
@@ -294,7 +297,7 @@ Get the sign-in, permission, and follow-up code reviewed by a Senior Backend Eng
 - The API runs its TypeScript directly in Node.js, so it has no build step.
 
 **Added for the first deployment**
-- **Adding people by hand:** while LSCS Core isn't connected, the division head and admins add people in the Admin page and can remove their access. Only the division head adds heads or changes a head's or admin's access. Once Core is connected, its member list replaces this one.
+- **Adding people by hand:** while LSCS Core isn't connected, the division head and admins add people in the Admin page and can remove their access. Only the division head adds heads or changes a head's or admin's access. Once Core is connected, its member list and roles replace these, and the Admin page refuses changes to people, access and roles.
 - **Dormant integrations:** Core, GitHub and Discord are each turned on with `INTEGRATIONS`, and their settings are only required when they're on. While Discord is off, no pings are prepared, so turning it on later doesn't send a backlog.
 
 **Not built yet**
@@ -311,7 +314,7 @@ Get the sign-in, permission, and follow-up code reviewed by a Senior Backend Eng
 | Discord bot or webhooks? | Division head, DevSecOps | Bot |
 | Is an extension granted automatically? | Division head | Yes, up to 7 days, for the first 2 each term. After that, the head decides |
 | Fixed 6-week cycles, or a date per deliverable? | Division head | This spec works with either. Cycles would add one table |
-| Which committees in Core make up the tech division? | Core maintainer | Unknown |
+| Which positions are heads? | Division head | **Decided:** the EVP for Technology is division head. VPs and Deputy VPs are heads |
 | Which role owns the Core API key? | Core maintainer | Unknown. Settle before week 1 |
 | What's the risk tier? | CQA / DevSecOps | Tier 2 |
 | What's the web address? | DevSecOps | Unknown. `dash.dlsu-lscs.org` is taken by Dokploy |

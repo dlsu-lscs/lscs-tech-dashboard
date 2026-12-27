@@ -14,7 +14,6 @@ import * as followUps from './features/follow-ups/service.ts';
 import { loadActor, type Actor } from './features/people/actor.ts';
 import { attention, me, setDms } from './features/people/me.ts';
 import * as projects from './features/projects/service.ts';
-import { RULES } from './features/settings.ts';
 import { sprintOverview } from './features/sprints/service.ts';
 import { AppError, errorHandler, forbidden, notFound } from './http/errors.ts';
 import { NeedsConfirmation, syncCore } from './integrations/core.ts';
@@ -123,7 +122,7 @@ export function createApp({ config, db, github, auth, emailOf, now = () => new D
       .select({
         id: t.people.id,
         name: t.people.fullName,
-        canBeHead: sql<boolean>`exists (select 1 from ${t.positions} p where p.person_id = ${t.people.id} and p.officer_year_id = ${actor.yearId} and p.position_code in ${RULES.headPositions}) or exists (select 1 from ${t.roleGrants} g where g.person_id = ${t.people.id} and g.officer_year_id = ${actor.yearId} and g.role = 'division_head')`,
+        canBeHead: sql<boolean>`exists (select 1 from ${t.roleGrants} g where g.person_id = ${t.people.id} and g.officer_year_id = ${actor.yearId} and g.role in ('head', 'division_head'))`,
       })
       .from(t.people)
       .where(eq(t.people.active, true))
@@ -216,13 +215,13 @@ export function createApp({ config, db, github, auth, emailOf, now = () => new D
     admin.addMembers(db, actor, config, body.newMembers.parse(req.body)),
   );
   route('put', '/admin/people/:id/access', ({ actor, req }) =>
-    admin.setAccess(db, actor, idOf(req), body.personAccess.parse(req.body).active),
+    admin.setAccess(db, actor, config, idOf(req), body.personAccess.parse(req.body).active),
   );
   route('put', '/admin/people/:id/accounts', ({ actor, req }) =>
     admin.setAccounts(db, actor, idOf(req), body.accountLinks.parse(req.body)),
   );
   route('put', '/admin/people/:id/roles', ({ actor, req }) =>
-    admin.setRoles(db, actor, idOf(req), body.roles.parse(req.body)),
+    admin.setRoles(db, actor, config, idOf(req), body.roles.parse(req.body)),
   );
   route('post', '/admin/teams', ({ actor, req }) =>
     admin.saveTeam(db, actor, null, body.team.parse(req.body)),

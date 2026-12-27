@@ -6,26 +6,28 @@ import * as t from '../db/schema.ts';
 import { currentYear } from '../features/people/actor.ts';
 import { withTimeout, type Fetch } from './http.ts';
 
-// Core's member `id` is a student ID, and it also returns contact details.
-// These schemas drop everything except what the dashboard is allowed to keep.
+// LSCS Core is where access is decided: everyone it gives a dashboard role gets in, with
+// those roles. Its answer also has every officer's positions, so only what's needed is kept.
 const members = z.array(
   z.object({
     full_name: z.string().trim().min(1),
     email: z.string().trim().toLowerCase(),
     position_id: z.string().nullish(),
     committee_id: z.string().nullish(),
+    committee_name: z.string().nullish(),
+    division_name: z.string().nullish(),
+    roles: z.array(z.string()).default([]),
   }),
 );
-const committees = z.object({
-  committees: z.array(z.object({ committee_id: z.string(), committee_name: z.string() })),
-});
+const isGrantRole = (role: string): role is t.GrantRole =>
+  (t.GRANT_ROLES as readonly string[]).includes(role);
 
 /** A sudden drop this large is more likely a mistake in Core than people leaving. */
 const MAX_DROP = 0.2;
 
 export class NeedsConfirmation extends Error {}
 
-/** Copies the division's members. `confirmed` is an admin accepting a large change. */
+/** Copies who has a dashboard role in Core, and which. `confirmed` accepts a large change. */
 export async function syncCore(
   db: Database,
   config: Config,
@@ -39,18 +41,18 @@ export async function syncCore(
     if (!response.ok) throw new Error(`LSCS Core answered ${response.status}`);
     return response.json();
   };
-  const query = new URLSearchParams({ committee: config.CORE_COMMITTEES.join(',') });
-  const [memberList, committeeList] = await Promise.all([
-    get(`/members?${query}`).then((body) => members.parse(body)),
-    get('/committees').then((body) => committees.parse(body)),
-  ]);
-  const names = new Map(committeeList.committees.map((c) => [c.committee_id, c.committee_name]));
-  // Core may ignore the filter, so it's applied here too.
-  const found = memberList.filter(
-    (m) =>
-      m.email.endsWith('@dlsu.edu.ph') && config.CORE_COMMITTEES.includes(m.committee_id ?? ''),
-  );
-  if (found.length === 0) throw new Error('LSCS Core returned no members, so nothing was changed');
+  const parsed = members.safeParse(await get('/members'));
+  // The parser's own message could quote member data, and this one gets logged.
+  if (!parsed.success) throw new Error('LSCS Core’s answer wasn’t what we expected');
+  // Officers without a dashboard role, such as those in other divisions, are left out.
+  const found = parsed.data.filter((m) => m.email.endsWith('@dlsu.edu.ph') && m.roles.length > 0);
+  if (found.length === 0) {
+    throw new Error('LSCS Core gives nobody a dashboard role, so nothing was changed');
+  }
+  if (!found.some((m) => m.roles.includes('division_head'))) {
+    // Otherwise nobody could manage the dashboard until Core is fixed.
+    throw new Error('LSCS Core gives nobody the division_head role, so nothing was changed');
+  }
 
   await db.transaction(async (tx) => {
     const year = await currentYear(tx, now);
@@ -79,6 +81,7 @@ export async function syncCore(
     }
 
     await tx.update(t.people).set({ active: false }).where(notInArray(t.people.email, emails));
+    const grants: (typeof t.roleGrants.$inferInsert)[] = [];
     for (const m of found) {
       const [person] = await tx
         .insert(t.people)
@@ -89,11 +92,13 @@ export async function syncCore(
         })
         .returning({ id: t.people.id });
       if (!person) continue;
+      // Core puts the President and EVPs in a committee called CORE. An EVP's division says more.
       const committeeCode = m.committee_id ?? '';
       const position = {
-        positionCode: m.position_id ?? '',
+        positionCode: m.position_id ?? 'MEM',
         committeeCode,
-        committeeName: names.get(committeeCode) ?? committeeCode,
+        committeeName:
+          (committeeCode === 'CORE' ? m.division_name : m.committee_name) ?? m.committee_name ?? '',
       };
       await tx
         .insert(t.positions)
@@ -102,6 +107,11 @@ export async function syncCore(
           target: [t.positions.personId, t.positions.officerYearId],
           set: position,
         });
+      const roles = [...new Set(m.roles.filter(isGrantRole))];
+      grants.push(...roles.map((role) => ({ personId: person.id, officerYearId: year.id, role })));
     }
+    // Core's roles replace this year's, including any given here before Core was connected.
+    await tx.delete(t.roleGrants).where(eq(t.roleGrants.officerYearId, year.id));
+    if (grants.length > 0) await tx.insert(t.roleGrants).values(grants);
   });
 }

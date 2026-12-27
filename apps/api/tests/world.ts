@@ -22,7 +22,6 @@ export const config = loadConfig({
   GOOGLE_CLIENT_SECRET: 'test',
   CORE_API_URL: 'http://core.test',
   CORE_API_KEY: 'test',
-  CORE_COMMITTEES: 'RND',
   GITHUB_APP_ID: '1',
   GITHUB_APP_PRIVATE_KEY: privateKey,
   GITHUB_WEBHOOK_SECRET: 'test-webhook-secret',
@@ -129,12 +128,13 @@ export async function reset() {
       personId: ids[name],
       officerYearId: year.id,
       positionCode: name === 'head' ? 'VP' : 'MEM',
-      committeeCode: 'RND',
-      committeeName: 'Research and Development',
+      committeeCode: 'SI',
+      committeeName: 'Systems and Infrastructure',
     })),
   );
   await db.insert(t.roleGrants).values([
     { personId: ids.boss, officerYearId: year.id, role: 'division_head' },
+    { personId: ids.head, officerYearId: year.id, role: 'head' },
     { personId: ids.admin, officerYearId: year.id, role: 'admin' },
   ]);
   const [team, team2] = await db
