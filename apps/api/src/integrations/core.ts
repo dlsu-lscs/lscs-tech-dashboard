@@ -8,19 +8,23 @@ import { withTimeout, type Fetch } from './http.ts';
 
 // LSCS Core is where access is decided: everyone it gives a dashboard role gets in, with
 // those roles. Its answer also has every officer's positions, so only what's needed is kept.
-const members = z.array(
-  z.object({
-    full_name: z.string().trim().min(1),
-    email: z.string().trim().toLowerCase(),
-    position_id: z.string().nullish(),
-    committee_id: z.string().nullish(),
-    committee_name: z.string().nullish(),
-    division_name: z.string().nullish(),
-    roles: z.array(z.string()).default([]),
-  }),
-);
-const isGrantRole = (role: string): role is t.GrantRole =>
-  (t.GRANT_ROLES as readonly string[]).includes(role);
+export const coreMember = z.object({
+  full_name: z.string().trim().min(1),
+  email: z.string().trim().toLowerCase(),
+  position_id: z.string().nullish(),
+  committee_id: z.string().nullish(),
+  committee_name: z.string().nullish(),
+  division_name: z.string().nullish(),
+  roles: z.array(z.string()).default([]),
+});
+const members = z.array(coreMember);
+type CoreMember = z.infer<typeof coreMember>;
+
+/** Only people Core gives a dashboard role get in. */
+export const hasAccess = (m: CoreMember) => m.email.endsWith('@dlsu.edu.ph') && m.roles.length > 0;
+/** The roles that give extra rights. Others, such as "member", only let someone in. */
+export const grantRoles = (m: CoreMember): t.GrantRole[] =>
+  t.GRANT_ROLES.filter((role) => m.roles.includes(role));
 
 /** A sudden drop this large is more likely a mistake in Core than people leaving. */
 const MAX_DROP = 0.2;
@@ -45,7 +49,7 @@ export async function syncCore(
   // The parser's own message could quote member data, and this one gets logged.
   if (!parsed.success) throw new Error('LSCS Core’s answer wasn’t what we expected');
   // Officers without a dashboard role, such as those in other divisions, are left out.
-  const found = parsed.data.filter((m) => m.email.endsWith('@dlsu.edu.ph') && m.roles.length > 0);
+  const found = parsed.data.filter(hasAccess);
   if (found.length === 0) {
     throw new Error('LSCS Core gives nobody a dashboard role, so nothing was changed');
   }
@@ -107,8 +111,9 @@ export async function syncCore(
           target: [t.positions.personId, t.positions.officerYearId],
           set: position,
         });
-      const roles = [...new Set(m.roles.filter(isGrantRole))];
-      grants.push(...roles.map((role) => ({ personId: person.id, officerYearId: year.id, role })));
+      grants.push(
+        ...grantRoles(m).map((role) => ({ personId: person.id, officerYearId: year.id, role })),
+      );
     }
     // Core's roles replace this year's, including any given here before Core was connected.
     await tx.delete(t.roleGrants).where(eq(t.roleGrants.officerYearId, year.id));

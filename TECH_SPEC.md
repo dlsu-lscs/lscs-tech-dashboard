@@ -14,7 +14,7 @@ Traefik (Dokploy)
    |-- /api/*  -->  API (Express)  -->  PostgreSQL
    |-- /*      -->  Web (Next.js)
 
-API --> LSCS Core      people and positions, daily
+API --> LSCS Core      people and roles, hourly and as each person uses it
 API <-> GitHub App     issues and pull requests, read-only
 API --> Discord bot    pings and the Saturday summary
 ```
@@ -118,8 +118,8 @@ Better Auth adds its own `user`, `session`, `account`, and `verification` tables
 
 **Sign-in**
 1. Better Auth handles Google sign-in and only accepts verified `dlsu.edu.ph` accounts, using its `hd` setting.
-2. The email must match an active person synced from Core. Otherwise, no account is created.
-3. Every request checks that the person is still active, so removing someone takes effect right after the next sync, within the hour.
+2. LSCS Core is asked about that person right then. Without a dashboard role there, no account is created. While Core is off, the list in the Admin page decides.
+3. Every request checks that the person is still active, and asks Core again once its last answer is 5 minutes old. So a change in Core, such as a new role or someone removed, shows within minutes.
 4. Sessions use secure cookies that scripts can't read. Google access is limited to name and email.
 
 **Who can do what**
@@ -180,13 +180,15 @@ Everything is under `/api/v1`, except sign-in (`/api/auth/*`).
 
 Every outside call has a 5-second timeout. If one fails, our own data is still saved and the last good copy stays in use.
 
-### LSCS Core: hourly
+### LSCS Core: as each person uses the dashboard, plus an hourly sync
 
-- Core decides who can use the dashboard. The sync reads `GET /members` with the dashboard's own key, made on Core's Connected tools page.
+- Core decides who can use the dashboard, and is asked with the dashboard's own key, made on its Connected tools page.
+- **Each person:** `POST /member`, when they sign in and on their next request once the last answer is 5 minutes old. This is the same as LSCS Docs. It waits 2 seconds at most. If Core fails, the last answer is kept and nobody waits on it again for a minute.
+- **Everyone, hourly:** `GET /members`. It's still needed because people have to be listed before they first sign in, to be given work, and it's what saves positions.
 - **Everyone with a dashboard role in Core gets in,** and nobody else does. Officers in other divisions come back without one and are left out. Core's rules give the roles: `member` for AVPs, Committee Trainees and Junior Officers of Technology, `head` and `division_head` as above, and `admin` given to one person at a time. Regular members need `member` given to them, because Core returns only officers and people with a role.
 - Core's roles replace the year's roles in the dashboard, including any given there before Core was connected.
 - The sync keeps only the name, email, position, committee and roles, and throws the rest away before saving or logging. People are matched by email.
-- **Safety checks:** nobody is deactivated, and an admin is told, if Core returns nobody with a dashboard role, nobody with `division_head`, or over 20% of people disappear at once. At the yearly officer change, an admin confirms the sync by hand.
+- **Safety checks:** nobody is deactivated, and an admin is told, if Core returns nobody with a dashboard role, nobody with `division_head`, or over 20% of people disappear at once. At the yearly officer change, an admin confirms the sync by hand. The check on each person can't take `division_head` from the last one who has it. They lose it once the next division head signs in or is synced.
 
 ### GitHub: webhooks, plus an hourly check
 
@@ -305,7 +307,9 @@ Get the sign-in, permission, and follow-up code reviewed by a Senior Backend Eng
 - Department health, deployment tracking, and the activity feed list
 - Backups, monitoring, and staging, which need the server
 
-**Not tested against the real thing:** LSCS Core, the GitHub App, GitHub project boards, Discord, and a full Google sign-in. Tests use made-up answers for all but Google. For Google, they check the sign-in request and who is allowed in.
+**LSCS Core** was tried on December 29, 2026 against its real code (the Rust version on `dev`), run locally with made-up officers. Not yet against a deployed Core.
+
+**Not tested against the real thing:** the GitHub App, GitHub project boards, Discord, and a full Google sign-in. Tests use made-up answers for all but Google. For Google, they check the sign-in request and who is allowed in.
 
 ## Decisions needed
 

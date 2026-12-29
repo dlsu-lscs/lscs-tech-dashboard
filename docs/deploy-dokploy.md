@@ -139,7 +139,7 @@ After that, GitHub stays up to date through webhooks and an hourly check.
 
 Once Core is connected, it decides who gets in. Everyone with a dashboard role there can sign in, with that role, and nobody else can. The Admin page then stops changing people, access and roles.
 
-1. **In Core, open Connected tools and add the dashboard.** Give it these roles, and these rules for the Technology division:
+1. **In [Core](https://core.dev.app.dlsu-lscs.org), open Connected tools and add the dashboard.** Give it these roles, and these rules for the Technology division:
 
    | Role | Rule |
    | --- | --- |
@@ -154,13 +154,13 @@ Once Core is connected, it decides who gets in. Everyone with a dashboard role t
 
    ```env
    INTEGRATIONS=core,github
-   CORE_API_URL=<Core's API address>
+   CORE_API_URL=https://core.dev.api.dlsu-lscs.org
    CORE_API_KEY=<the key>
    ```
 
 4. In **Admin → Integrations**, run **Sync members from LSCS Core now**. The first sync of an officer year has to be confirmed. Check the list in Core before you confirm.
 
-After that, people and roles update every hour. If Core is down, the dashboard keeps the last copy. If Core gives nobody `division_head`, or more than 20% of people would disappear at once, the sync changes nothing and the reason shows in **Admin → Integrations**.
+After that, Core is asked about each person when they sign in and every 5 minutes while they use the dashboard, and everyone is synced every hour. If Core is down, the dashboard keeps its last answers. If Core gives nobody `division_head`, or more than 20% of people would disappear at once, the sync changes nothing and the reason shows in **Admin → Integrations**.
 
 ## After that
 

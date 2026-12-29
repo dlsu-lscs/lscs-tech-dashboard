@@ -45,7 +45,7 @@ In the 10 active project repos, from September 1 to December 21, 2026:
 | **Officer** | Everyone else in LSCS Core | See the organization and projects, and update their own work |
 | **Admin** | Maintainers | Manage settings and integrations |
 
-Everyone signs in with their DLSU Google account. LSCS Core decides who can use the dashboard and with which role, so access changes when a position changes. Someone removed from Core loses access within an hour.
+Everyone signs in with their DLSU Google account. LSCS Core decides who can use the dashboard and with which role, so access changes when a position changes. Someone removed from Core loses access within minutes.
 
 ## Shared building blocks
 
