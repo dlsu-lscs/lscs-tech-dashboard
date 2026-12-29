@@ -34,7 +34,8 @@ export const progress = pgEnum('progress', ['on_track', 'at_risk', 'ready', 'don
 export const dateChangeKind = pgEnum('date_change_kind', ['extension', 'emergency', 'decision']);
 export const decisionKind = pgEnum('decision_kind', ['help', 'cut_scope', 'move_date', 'reassign']);
 /** Dashboard roles. While LSCS Core is connected, they come from Core. */
-export const GRANT_ROLES = ['division_head', 'head', 'admin'] as const;
+export const grantRole = pgEnum('grant_role', ['division_head', 'head', 'admin']);
+export const GRANT_ROLES = grantRole.enumValues;
 export type GrantRole = (typeof GRANT_ROLES)[number];
 export const followUpStatus = pgEnum('follow_up_status', ['open', 'done', 'skipped', 'dismissed']);
 export const followUpOutcome = pgEnum('follow_up_outcome', [
@@ -134,12 +135,9 @@ export const roleGrants = pgTable(
     officerYearId: uuid()
       .notNull()
       .references(() => officerYears.id),
-    role: text({ enum: GRANT_ROLES }).notNull(),
+    role: grantRole().notNull(),
   },
-  (t) => [
-    primaryKey({ columns: [t.personId, t.officerYearId, t.role] }),
-    check('role_grants_role', sql`${t.role} in ('division_head', 'head', 'admin')`),
-  ],
+  (t) => [primaryKey({ columns: [t.personId, t.officerYearId, t.role] })],
 );
 
 export const teams = pgTable(

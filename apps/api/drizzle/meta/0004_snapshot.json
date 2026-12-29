@@ -1,5 +1,5 @@
 {
-  "id": "ffd28146-d485-4d94-a870-6a4a3ad7df98",
+  "id": "51e203be-fb28-4354-8666-2bffe46e02d5",
   "prevId": "a4da033d-3a6c-4f16-b2e5-186da05b04ff",
   "version": "7",
   "dialect": "postgresql",
@@ -1997,7 +1997,8 @@
         },
         "role": {
           "name": "role",
-          "type": "text",
+          "type": "grant_role",
+          "typeSchema": "public",
           "primaryKey": false,
           "notNull": true
         }
@@ -2043,12 +2044,7 @@
       },
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {
-        "role_grants_role": {
-          "name": "role_grants_role",
-          "value": "\"role_grants\".\"role\" in ('division_head', 'head', 'admin')"
-        }
-      },
+      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "public.session": {
@@ -2889,6 +2885,15 @@
         "done",
         "skipped",
         "dismissed"
+      ]
+    },
+    "public.grant_role": {
+      "name": "grant_role",
+      "schema": "public",
+      "values": [
+        "division_head",
+        "head",
+        "admin"
       ]
     },
     "public.notification_status": {
