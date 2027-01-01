@@ -36,7 +36,13 @@ export const projectNotes = z.object({
   docsUrl: optionalUrl,
   handoffUrl: optionalUrl,
 });
-export const projectAssignment = z.object({ teamId: id, leadId: id });
+/** The lead is the Project Manager. The same person can also be the Tech Lead. */
+export const projectAssignment = z.object({
+  teamId: id,
+  leadId: id,
+  techLeadId: id,
+  headId: id,
+});
 export const stageChange = z.object({ stage: z.enum(PROJECT_STAGES), reason: text(500) });
 
 const issueIds = z.array(z.number().int().positive()).max(50);
@@ -262,7 +268,11 @@ export interface ProjectSummary {
   summary: string;
   stage: Stage;
   team: string | null;
+  /** The Project Manager. */
   lead: PersonRef | null;
+  techLead: PersonRef | null;
+  /** The VP or Deputy VP for this project. */
+  head: PersonRef | null;
   liveUrl: string | null;
   next: { title: string; dueOn: string } | null;
   newStories: number;
@@ -345,6 +355,7 @@ export interface AdminPerson extends PersonRef {
   active: boolean;
   githubLogin: string | null;
   discordUserId: string | null;
+  head: boolean;
   divisionHead: boolean;
   admin: boolean;
 }

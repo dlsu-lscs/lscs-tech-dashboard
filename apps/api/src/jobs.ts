@@ -102,10 +102,6 @@ export function startJobs(services: Services) {
         if (on('github')) await attempt('github events', () => processDeliveries(db, now));
         if (dayDone !== today && manilaHour(now) >= 4) {
           dayDone = today;
-          if (on('core'))
-            await attempt('core sync', () =>
-              recordSync(db, 'core', () => syncCore(db, config, now)),
-            );
           await attempt('cleanup', async () => {
             await deleteOldFollowUps(db, now);
             await db
@@ -118,6 +114,11 @@ export function startJobs(services: Services) {
         }
         if (hourDone !== hour) {
           hourDone = hour;
+          // Core decides who has access, so someone removed there loses it within the hour.
+          if (on('core'))
+            await attempt('core sync', () =>
+              recordSync(db, 'core', () => syncCore(db, config, now)),
+            );
           if (on('github'))
             await attempt('github sync', () =>
               syncGithub(db, (since) => github.catchUp(db, since)),

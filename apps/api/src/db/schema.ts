@@ -33,7 +33,10 @@ export const acceptance = pgEnum('acceptance', ['pending', 'accepted', 'declined
 export const progress = pgEnum('progress', ['on_track', 'at_risk', 'ready', 'done']);
 export const dateChangeKind = pgEnum('date_change_kind', ['extension', 'emergency', 'decision']);
 export const decisionKind = pgEnum('decision_kind', ['help', 'cut_scope', 'move_date', 'reassign']);
-export const grantRole = pgEnum('grant_role', ['division_head', 'admin']);
+/** Dashboard roles. While LSCS Core is connected, they come from Core. */
+export const grantRole = pgEnum('grant_role', ['division_head', 'head', 'admin']);
+export const GRANT_ROLES = grantRole.enumValues;
+export type GrantRole = (typeof GRANT_ROLES)[number];
 export const followUpStatus = pgEnum('follow_up_status', ['open', 'done', 'skipped', 'dismissed']);
 export const followUpOutcome = pgEnum('follow_up_outcome', [
   'stuck',
@@ -195,9 +198,14 @@ export const projectAssignments = pgTable(
     teamId: uuid()
       .notNull()
       .references(() => teams.id),
+    /** The Project Manager. */
     leadId: uuid()
       .notNull()
       .references(() => people.id),
+    /** Empty only for projects assigned before these two were named. */
+    techLeadId: uuid().references(() => people.id),
+    /** The VP or Deputy VP who steps in when the team can't settle something. */
+    headId: uuid().references(() => people.id),
   },
   (t) => [primaryKey({ columns: [t.projectId, t.officerYearId] })],
 );

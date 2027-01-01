@@ -7,7 +7,7 @@ const optional = z.string().trim().default('');
 const INTEGRATIONS = ['core', 'github', 'discord'] as const;
 type IntegrationName = (typeof INTEGRATIONS)[number];
 const NEEDS: Record<IntegrationName, string[]> = {
-  core: ['CORE_API_URL', 'CORE_API_KEY', 'CORE_COMMITTEES'],
+  core: ['CORE_API_URL', 'CORE_API_KEY'],
   github: ['GITHUB_APP_ID', 'GITHUB_APP_PRIVATE_KEY', 'GITHUB_WEBHOOK_SECRET'],
   discord: ['DISCORD_BOT_TOKEN', 'DISCORD_HEADS_CHANNEL_ID'],
 };
@@ -23,8 +23,6 @@ const schema = z
     GOOGLE_CLIENT_SECRET: required,
     CORE_API_URL: z.union([z.literal(''), z.url()]).default(''),
     CORE_API_KEY: optional,
-    /** Core committee codes that make up the tech division, separated by commas. */
-    CORE_COMMITTEES: optional,
     GITHUB_APP_ID: optional,
     GITHUB_APP_PRIVATE_KEY: optional,
     GITHUB_WEBHOOK_SECRET: optional,
@@ -44,9 +42,6 @@ const schema = z
   })
   .transform((env) => ({
     ...env,
-    CORE_COMMITTEES: env.CORE_COMMITTEES.split(',')
-      .map((code) => code.trim())
-      .filter(Boolean),
     GITHUB_APP_PRIVATE_KEY: env.GITHUB_APP_PRIVATE_KEY.replaceAll('\\n', '\n'),
   }));
 

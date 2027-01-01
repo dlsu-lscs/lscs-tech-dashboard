@@ -23,37 +23,57 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 
 // --- LSCS Core ---
 
+// Shaped like Core's GET /members. Extra fields that must never be kept are added too.
+const ROLES: Record<string, string[]> = {
+  boss: ['division_head'],
+  head: ['head'],
+  admin: ['admin'],
+};
 const member = (name: string, over = {}) => ({
-  id: 12345678,
+  id: '6a1f0c2e-0000-4000-8000-000000000000',
   full_name: `${name} Test`,
   email: `${name}@dlsu.edu.ph`,
-  position_id: 'MEM',
-  committee_id: 'RND',
+  position_id: 'JO',
+  position_name: 'Junior Officer',
+  committee_id: 'SI',
+  committee_name: 'Systems and Infrastructure',
+  division_id: 'TECH',
+  division_name: 'Technology',
+  positions: [],
+  roles: ROLES[name] ?? ['member'],
+  student_id: '12345678',
   contact_number: '09170000000',
-  telegram: '@secret',
   ...over,
 });
 const EVERYONE = ['ana', 'ben', 'cara', 'lead', 'lead2', 'head', 'boss', 'admin', 'outsider'];
 const core =
   (members: unknown, status = 200): Fetch =>
-  async (input) =>
-    String(input).includes('/committees')
-      ? json({ committees: [{ committee_id: 'RND', committee_name: 'Research' }] })
-      : json(members, status);
+  async () =>
+    json(members, status);
 const sync = (fetchFn: Fetch, confirmed = false) =>
   syncCore(db, config, at('01-18'), { fetchFn, confirmed });
 const active = async () =>
   (await db.query.people.findMany({ where: (p, { eq }) => eq(p.active, true) }))
     .map((p) => p.email.split('@')[0])
     .sort();
+const rolesOf = async (name: string) => {
+  const person = await db.query.people.findFirst({
+    where: (p, { eq }) => eq(p.email, `${name}@dlsu.edu.ph`),
+  });
+  const grants = await db.query.roleGrants.findMany({
+    where: (g, { eq }) => eq(g.personId, person?.id ?? ''),
+  });
+  return grants.map((g) => g.role).sort();
+};
 
-test('the Core sync adds, updates and removes people', async () => {
+test('the Core sync adds, updates and removes people, going by their dashboard roles', async () => {
   const list = EVERYONE.filter((n) => n !== 'cara').map((n) => member(n));
   await sync(
     core([
       ...list,
-      member('dana', { email: 'Dana@DLSU.edu.ph', position_id: 'VP' }),
-      member('other', { committee_id: 'FIN' }),
+      member('dana', { email: 'Dana@DLSU.edu.ph', position_id: 'DVP', roles: ['head'] }),
+      // An officer in another division, with no role in the dashboard.
+      member('other', { committee_id: 'FIN', roles: [] }),
     ]),
   );
   expect(await active()).toEqual([
@@ -68,6 +88,42 @@ test('the Core sync adds, updates and removes people', async () => {
     'outsider',
   ]);
   expect((await call('cara', 'GET', '/me')).status).toBe(403); // removed people lose access right away
+  expect(await rolesOf('dana')).toEqual(['head']);
+  expect(await rolesOf('ana')).toEqual([]); // "member" gets them in, with no extra rights
+});
+
+test('roles in Core replace the ones given in the dashboard', async () => {
+  // In the dashboard, admin is an admin and head is a head. In Core, it's the other way round.
+  await sync(
+    core(
+      EVERYONE.map((n) =>
+        member(n, n === 'admin' ? { roles: ['head'] } : n === 'head' ? { roles: ['admin'] } : {}),
+      ),
+    ),
+  );
+  expect(await rolesOf('admin')).toEqual(['head']);
+  expect(await rolesOf('head')).toEqual(['admin']);
+  expect(await rolesOf('boss')).toEqual(['division_head']);
+  const me = (await call('admin', 'GET', '/me')).body;
+  expect(me).toMatchObject({ roles: { head: true, admin: false } });
+});
+
+test('the EVP is shown under the division, because Core gives EVPs no committee', async () => {
+  await sync(
+    core(
+      EVERYONE.map((n) =>
+        n === 'boss'
+          ? member(n, { position_id: 'EVP', committee_id: 'CORE', committee_name: 'Core' })
+          : member(n),
+      ),
+    ),
+  );
+  const people = (await call('boss', 'GET', '/admin/people')).body;
+  expect(people.find((p: { name: string }) => p.name === 'boss Test')).toMatchObject({
+    position: 'EVP',
+    committee: 'Technology',
+    divisionHead: true,
+  });
 });
 
 test('student IDs and contact details from Core are never stored', async () => {
@@ -77,7 +133,7 @@ test('student IDs and contact details from Core are never stored', async () => {
     await db.query.positions.findMany(),
     await db.query.linkedAccounts.findMany(),
   ]);
-  for (const secret of ['12345678', '09170000000', '@secret'])
+  for (const secret of ['12345678', '09170000000', '6a1f0c2e'])
     expect(everything).not.toContain(secret);
 });
 
@@ -91,6 +147,11 @@ test('a sudden drop is refused until an admin confirms it', async () => {
 
 test.each([
   ['no members', core([])],
+  ['nobody with a dashboard role', core(EVERYONE.map((n) => member(n, { roles: [] })))],
+  [
+    'nobody who is division head',
+    core(EVERYONE.map((n) => member(n, n === 'boss' ? { roles: ['head'] } : {}))),
+  ],
   ['an error', core([], 500)],
   ['the wrong shape', core({ nope: true })],
   [
@@ -100,6 +161,7 @@ test.each([
 ] as [string, Fetch][])('if Core returns %s, nobody loses access', async (_name, fetchFn) => {
   await expect(sync(fetchFn, true)).rejects.toThrow();
   expect(await active()).toHaveLength(9);
+  expect(await rolesOf('boss')).toEqual(['division_head']);
 });
 
 // --- GitHub ---
@@ -318,6 +380,37 @@ test('a newly connected repo gets its whole history, and the others only what ch
   expect(since.get('vault')).toBeNull();
   expect(since.get('vault-web')).toBeNull();
 }, 20_000);
+
+test('a repo that can’t be connected says why, in words an admin can act on', async () => {
+  /** `app` is how GitHub answers the app checking itself. A wrong App ID gets a 404. */
+  const github = (status: number, over = {}, app = 200) =>
+    createGithub({ ...config, ...over }, async (input) => {
+      const url = String(input instanceof Request ? input.url : input);
+      const [code, body] = url.endsWith('/installation')
+        ? [status, status === 200 ? { id: 5 } : { message: 'No' }]
+        : url.endsWith('/app')
+          ? [app, app === 200 ? { slug: 'lscs-tech-dashboard' } : { message: 'No' }]
+          : [404, {}];
+      return new Response(JSON.stringify(body), {
+        status: code,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+  const reason = (g: ReturnType<typeof github>) =>
+    g.addRepo(db, 'dlsu-lscs/vault', world.project.id).then(
+      () => 'connected',
+      (error: Error) => error.message,
+    );
+  expect(await reason(github(404))).toContain('isn’t installed on that repo');
+  expect(await reason(github(401))).toContain('Check GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY');
+  expect(await reason(github(403))).toContain('isn’t allowed to read');
+  expect(await reason(github(200, { GITHUB_APP_PRIVATE_KEY: 'not a key' }))).toContain(
+    'private key can’t be used',
+  );
+  // A wrong App ID gets a 404 like a missing repo, but it's the app that's wrong.
+  expect(await reason(github(404, {}, 404))).toContain('Check GITHUB_APP_ID');
+  expect(await db.query.repos.findMany()).toHaveLength(0);
+});
 
 const story = (id: number, title: string, over = {}) => ({
   id,
