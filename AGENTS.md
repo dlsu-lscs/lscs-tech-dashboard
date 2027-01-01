@@ -43,6 +43,8 @@ Shows LSCS leaders who owns each project deliverable, when it's due, and what is
 
 - **Look:** consistent with LSCS OMS and LSCS CMS: shadcn's dashboard layout, its neutral greys, and the Inter font. Dark by default, with a light option. LSCS blue is for actions, gold for what needs attention or is selected. Red is only for late, blocked, and errors. The colors are at the top of `apps/web/src/app/globals.css`, and text must keep WCAG AA contrast in both themes.
 - Node.js runs the API's TypeScript directly. Import with the `.ts` ending, and don't use enums or parameter properties.
+- Alarms and whose turn it is are worked out each time, never stored. Whose turn it is always comes from `features/projects/ladder.ts`.
+- GitHub stories change deliverables only through `features/deliverables/github.ts`. It has to stay safe to run again at any time.
 - Anything that reads `follow_ups` must go through `visibleTo` in `features/follow-ups/service.ts`.
 - Changes to a deliverable go through `change()` in `features/deliverables/service.ts`, which locks it first.
 
@@ -51,4 +53,6 @@ Shows LSCS leaders who owns each project deliverable, when it's due, and what is
 - Follow-up records (feature 16) are visible only to the member, their lead and head, and the division head. Never use them in analytics, AI insights or reports.
 - LSCS Core decides who can use the dashboard and their roles (`division_head`, `head`, `admin`) when it's connected. Each permission check reads those roles, never position codes. Until then, the division head and admins add them in the Admin page, and only the division head can add heads or change a head's or admin's access. Code and pull requests stay in GitHub, and GitHub access is read-only.
 - Core, GitHub and Discord can each be turned off with `INTEGRATIONS`. Their settings are only required when they're on. Discord is off for now, so no pings are prepared.
+- Only a Project Manager closing a story by hand counts as checked. A merged pull request or a project board closing it means ready to check.
+- Nobody decides about their own late work, except the division head. Exam mode only pauses pings.
 - A deliverable's original date can't be changed. Late means from the day after the due date, in Manila time.

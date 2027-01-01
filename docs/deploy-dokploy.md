@@ -133,7 +133,18 @@ Then open the address and sign in with Google. In **Admin**, add members and tea
 
    It adds LSCS's projects from `src/db/lscs-projects.ts`, connects their repos, and reads their full history from GitHub, which takes about 10 minutes. It's safe to run again: it only adds what's missing and never deletes. Add `--stories` to also turn GitHub stories into deliverables with no owner or date, so leads can give each one an owner and a date. Without it, stories wait on each project page under "New stories on GitHub".
 
-After that, GitHub stays up to date through webhooks and an hourly check.
+6. **Set up the shared sprint.** In **dlsu-lscs → Projects**, make one board for the whole division and add an **Iteration** field set to two weeks. Put its number, from the end of its web address, in the API's environment and **Deploy**:
+
+   ```env
+   GITHUB_SPRINT_BOARD=<number>
+   ```
+
+   Nobody is warned about a team with no plan until this is set. In each board's **Workflows**, turn off **Auto-close issue**, so only a Project Manager closing a story counts as checking it.
+7. **Link GitHub accounts** in **Admin**, starting with the Project Managers.
+
+After that, GitHub stays up to date through webhooks and an hourly check. Boards are only read hourly.
+
+**Updating from a version before January 2027:** the first hourly check after deploying reads every repo in full again, which takes about 10 minutes. Nothing entered in the dashboard changes. Afterward, each project's page asks once whether everything merged to `main` so far is live.
 
 ## 7. LSCS Core: who can use the dashboard, and their roles
 
@@ -176,5 +187,6 @@ After that, Core is asked about each person when they sign in and every 5 minute
 | 500 on `/api` with no `x-request-id` header | The request reached the web app, because the API's domain is missing or has a different host |
 | `Missing or invalid settings: ...` in the API's logs | The environment didn't reach the API: wrong app, wrong box, or not redeployed |
 | "Continue with Google" fails with a 500 | The database tables don't exist yet. Run `node src/db/migrate.ts` |
+| "The shared sprint board couldn’t be found" in Admin | `GITHUB_SPRINT_BOARD` is wrong, the board has no Iteration field, or the GitHub App can't read organization projects |
 | Core sync: "gives nobody a dashboard role" or "nobody the division_head role" | A rule is missing on Core's Connected tools page, or the key belongs to another tool |
 | `Cannot find module` in the terminal | The terminal isn't in `/app/apps/api`, or it's the web app's terminal |

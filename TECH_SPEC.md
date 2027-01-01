@@ -1,7 +1,7 @@
 # LSCS Tech Dashboard: technical spec
 
 **Status:** built, and waiting for a qualified review. Differences from the first draft are under [As built](#as-built)
-**Last updated:** December 21, 2026
+**Last updated:** January 1, 2027
 **Covers:** Release 1, which is features 5, 16, 7, 8 (pings), 1, and 11 (weekly summary) in [SPEC.md](SPEC.md)
 **Follows:** Backend Standard V2.1.0, Frontend Manual V1.0.0, CQA / DevSecOps Standard V2.1.0
 
@@ -79,9 +79,9 @@ Times are stored in UTC. Due dates are stored as dates only, and "late" is worke
 | **Calendar** | `officer_years`, `terms`, `exam_modes` | The 41st LSCS, its terms, and paused dates |
 | **People** | `people`, `positions`, `linked_accounts` | Name, DLSU email, position and committee per officer year, GitHub and Discord accounts |
 | **Teams** | `teams`, `team_members` | The 5 teams, who leads each, and what a team without a project is doing |
-| **Projects** | `projects`, `project_assignments`, `project_stage_changes` | Stage, team and lead per officer year, and links to `lscs-docs` |
+| **Projects** | `projects`, `project_assignments`, `project_stage_changes`, `launch_dates`, `releases` | Stage, and per officer year the team, Project Manager, Tech Lead and head. Every launch date that was set, and every answer about what shipped |
 | **Deliverables** | `deliverables`, `date_changes`, `blockers`, `updates`, `decisions` | The work, plus a history that is only added to |
-| **Follow-ups** | `follow_ups` | Private records for feature 16 |
+| **Follow-ups** | `follow_ups` | Private records for feature 16: missed dates, and workload check-ins |
 | **GitHub** | `repos`, `issues`, `pull_requests`, `sprints`, `sprint_issues`, `webhook_deliveries` | A copy of what the dashboard needs to show |
 | **System** | `notifications`, `sync_runs`, `role_grants` | Pings, sync history, and dashboard roles |
 
@@ -99,7 +99,7 @@ Better Auth adds its own `user`, `session`, `account`, and `verification` tables
 | `progress` | `on_track`, `at_risk`, or `done` |
 | `done_at` | |
 
-**Not stored, because they'd go out of date:** "not ready", "late", "blocked", and "times moved". They're worked out from the records above each time.
+**Not stored, because they'd go out of date:** "not ready", "late", "blocked", "times moved", whose turn it is to act, and every alarm. They're worked out from the records above each time.
 
 ### Rules that must never break
 
@@ -109,7 +109,9 @@ Better Auth adds its own `user`, `session`, `account`, and `verification` tables
 | The original date never changes | A database trigger rejects the change |
 | Every date change has a reason | Required column, saved in the same transaction as the new date |
 | Nobody gets work without accepting it | Only the proposed owner can accept |
-| One miss opens one follow-up | Unique on deliverable and due date |
+| One miss opens one follow-up | Unique on deliverable, due date and kind |
+| One merge is confirmed once | A transaction that locks the project, and looks again at what's still waiting |
+| GitHub never overwrites a newer decision | Each closing of a story is acted on once, after locking its deliverable |
 | Extensions stay within the limit | Counted per person and term, inside a transaction that locks that person's row |
 | A ping is recorded once | Unique key, such as `late:<deliverable>:<due date>` |
 | A GitHub event is handled once | Unique GitHub delivery ID |
@@ -124,13 +126,18 @@ Better Auth adds its own `user`, `session`, `account`, and `verification` tables
 
 **Who can do what**
 
+**Lead** means the project's Project Manager or Tech Lead. **Own project** for a head means one they're named for.
+
 | Action | Member | Lead (own project) | Head | Division head | Admin |
 |---|---|---|---|---|---|
 | See projects and deliverables | Yes | Yes | Yes | Yes | Yes |
-| See the Executive Dashboard | - | Own project | Own area | All | - |
+| See team cards and alarms | - | Own project | All | All | - |
 | Update or accept a deliverable | Own only | Own only | Own only | Own only | - |
 | Create deliverables | - | Yes | Yes | Yes | - |
-| Decide on late work | - | - | Own area | All | - |
+| Decide on late work, never their own | - | Yes | Own project | All, and their own | - |
+| Confirm what shipped | - | Yes | Own project | All | - |
+| Set the first launch date | - | Yes | Own project | All | - |
+| Move a launch date | - | - | Own project | All | - |
 | Change a project's stage | - | - | - | Yes | - |
 | See a follow-up record | Own only | Step 1 they handle | Own area | All | **No** |
 | Turn on exam mode | - | - | - | Yes | - |
@@ -138,7 +145,7 @@ Better Auth adds its own `user`, `session`, `account`, and `verification` tables
 
 - Permissions are checked in the API for the specific record. Hiding a button isn't enough.
 - **Head, division head and admin are roles that LSCS Core gives,** while it's connected. Core works them out from positions: the EVP for Technology is `division_head`, and the VPs and Deputy VPs of the Technology committees are `head`. Admins are given one by one. AVPs are not heads.
-- **Lead** comes from the team, because project roles stay in the dashboard.
+- **Project Manager, Tech Lead and a project's head** are named in the dashboard. Being named as head only counts while Core still gives them `head` or `division_head`.
 - Roles are kept for one officer year and end with it. While Core is off, the division head gives them in the Admin page.
 - Someone who opens a follow-up they can't see gets "not found", so the page doesn't reveal that it exists.
 
@@ -151,7 +158,11 @@ Everything is under `/api/v1`, except sign-in (`/api/auth/*`).
 | `GET /me` | Who I am, my roles, and my commitments |
 | `GET /attention` | What needs a decision, limited to what I can see |
 | `GET /projects`, `GET /projects/:slug` | Project list and details |
+| `GET /teams` | A card for each active project I can see, with its alarms |
 | `PATCH /projects/:id/stage` | Activate, pause, or stop, with a reason |
+| `PUT /projects/:id/assignment` | Name the team, Project Manager, Tech Lead and head |
+| `POST /projects/:id/releases` | Say whether what was merged to `main` is live |
+| `POST /projects/:id/launch-dates` | Set or move the launch date |
 | `POST /projects/:id/deliverables` | Propose a deliverable to an owner |
 | `POST /deliverables/:id/acceptance` | Accept or decline |
 | `POST /deliverables/:id/updates` | The weekly update |
@@ -196,8 +207,14 @@ Every outside call has a 5-second timeout. If one fails, our own data is still s
 - The webhook route checks GitHub's signature against the raw request, saves the event, and answers right away. Processing happens afterward.
 - The hourly check fills in anything missed.
 - **Sprints** are read in full during the hourly check, from board Iteration fields and milestones with "Sprint" in their name. GitHub forgets which sprints an issue used to be in, so `sprint_issues` keeps a row after the issue leaves. History starts from the first sync.
+- **The shared sprint** is the Iteration field on one organization board, named by `GITHUB_SPRINT_BOARD`. It's read once an hour, including sprints nothing is in yet. If it can't be found, the last copy stays and the Admin page says why.
+- **Stories** update deliverables in `features/deliverables/github.ts`. It compares the two as they are now, every minute, so a missed event is made up for and running it twice changes nothing.
+  - GitHub's events don't say how an issue was closed, so the dashboard asks about each closed story once. Closed by hand by the Project Manager means done. By a pull request, a board, or anyone else means ready to check.
+  - The `blocked` label on a story or its sub-issue blocks the deliverable, and only taking the label off clears it.
+  - Pull requests count as activity when they close the story or one of its sub-issues. Bots never count.
+- **Shipping** is asked about after people merge to `main`. GitHub can't tell us that it's live.
 - If boards can't be read, milestones still sync, and the pages say boards are missing.
-- If the last good sync is over 3 hours old, pages show a warning, and pings that depend on GitHub wait.
+- If the last good sync is over 3 hours old, pages show a warning, and alarms and pings that depend on GitHub wait.
 
 ### Discord: a bot instead of webhooks
 
@@ -214,7 +231,7 @@ These run inside the API. A PostgreSQL lock makes sure only one copy runs at a t
 | Job | When (Manila) |
 |---|---|
 | Send waiting pings | Every minute, 8 AM to 9 PM |
-| Handle saved GitHub events | Every minute |
+| Handle saved GitHub events, then update deliverables from their stories | Every minute |
 | Find what's due, late, blocked, or not updated | Hourly |
 | Check GitHub for missed changes | Hourly |
 | Sync people and roles from Core | Hourly |
@@ -230,8 +247,8 @@ These run inside the API. A PostgreSQL lock makes sure only one copy runs at a t
 | Page | Who | Shows |
 |---|---|---|
 | `/sign-in` | Everyone | Google sign-in, and a clear message if the account isn't a member's |
-| `/` | Everyone | Leaders see what needs attention. Members see their own commitments |
-| `/projects`, `/projects/[slug]` | Everyone | Projects, deliverables, and reviews waiting |
+| `/` | Everyone | Leaders see a card for each team, then what needs attention. Members see their own commitments |
+| `/projects`, `/projects/[slug]` | Everyone | Projects, launch date, what shipped, deliverables, and reviews waiting |
 | `/sprints` | Everyone | Each project's sprints, what was missed, and the backlog |
 | `/deliverables/[id]` | Everyone | Details, history, and the actions I'm allowed to take |
 | `/me` | Everyone | My record, extensions left, and connected accounts |
@@ -250,7 +267,7 @@ These run inside the API. A PostgreSQL lock makes sure only one copy runs at a t
 
 | What | How |
 |---|---|
-| Late, at risk, and follow-up rules | Vitest unit tests, including midnight in Manila, exam mode, and each reason a miss doesn't count |
+| Late, at risk, and follow-up rules | Vitest unit tests, including midnight in Manila, and each reason a miss doesn't count |
 | Limits and transactions | Vitest against a real PostgreSQL database, with simultaneous requests for the project and extension limits |
 | Every protected endpoint | Signed out, **the wrong person**, invalid input, and success |
 | Follow-up privacy | A test for every role that must *not* see a record |
@@ -274,7 +291,7 @@ These run inside the API. A PostgreSQL lock makes sure only one copy runs at a t
 
 **Settings** (names only, real values in Bitwarden). The API refuses to start if one is missing.
 
-`DATABASE_URL`, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `CORE_API_URL`, `CORE_API_KEY`, `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_WEBHOOK_SECRET`, `DISCORD_BOT_TOKEN`, `DISCORD_HEADS_CHANNEL_ID`
+`DATABASE_URL`, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `CORE_API_URL`, `CORE_API_KEY`, `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_WEBHOOK_SECRET`, `DISCORD_BOT_TOKEN`, `DISCORD_HEADS_CHANNEL_ID`. `GITHUB_SPRINT_BOARD` is optional
 
 ## Build order
 
@@ -289,7 +306,7 @@ Get the sign-in, permission, and follow-up code reviewed by a Senior Backend Eng
 ## As built
 
 **Added while building**
-- **Ready to check:** owners mark work as ready, and someone else confirms it works and is live. Waiting for that check never counts as late.
+- **Ready to check:** owners mark work as ready, and someone else confirms it works. Waiting for that check never counts as late.
 - **Silent miss, exactly:** no update in the 3 days before the due date, and nothing that excuses it.
 - **Emergencies:** up to 14 extra days. No reason is asked for or saved.
 - **First setup:** a command creates the first officer year and division head.
@@ -302,9 +319,13 @@ Get the sign-in, permission, and follow-up code reviewed by a Senior Backend Eng
 - **Adding people by hand:** while LSCS Core isn't connected, the division head and admins add people in the Admin page and can remove their access. Only the division head adds heads or changes a head's or admin's access. Once Core is connected, its member list and roles replace these, and the Admin page refuses changes to people, access and roles.
 - **Dormant integrations:** Core, GitHub and Discord are each turned on with `INTEGRATIONS`, and their settings are only required when they're on. While Discord is off, no pings are prepared, so turning it on later doesn't send a backlog.
 
+**Added January 1, 2027**
+- Deliverables that follow their GitHub stories, one shared sprint, launch dates and confirming what shipped, team cards with alarms, and the ladder in `features/projects/ladder.ts` that decides whose turn it is.
+- **Changed:** the Project Manager decides on late work first, instead of the head. Exam mode only pauses pings, and no longer excuses a missed date.
+
 **Not built yet**
 - A separate view for the President and EVPs. For now, give them the division head role if they need one.
-- Department health, deployment tracking, and the activity feed list
+- Deployment tracking
 - Backups, monitoring, and staging, which need the server
 
 **LSCS Core** was tried on December 29, 2026 against its real code (the Rust version on `dev`), run locally with made-up officers. Not yet against a deployed Core.
@@ -316,7 +337,7 @@ Get the sign-in, permission, and follow-up code reviewed by a Senior Backend Eng
 | Decision | Who | Recommended |
 |---|---|---|
 | Discord bot or webhooks? | Division head, DevSecOps | Bot |
-| Is an extension granted automatically? | Division head | Yes, up to 7 days, for the first 2 each term. After that, the head decides |
+| Is an extension granted automatically? | Division head | Yes, up to 7 days, for the first 2 each term. After that, the Project Manager decides |
 | Fixed 6-week cycles, or a date per deliverable? | Division head | This spec works with either. Cycles would add one table |
 | Which positions are heads? | Division head | **Decided:** the EVP for Technology is division head. VPs and Deputy VPs are heads |
 | Which role owns the Core API key? | Core maintainer | Unknown. Settle before week 1 |
