@@ -1,10 +1,15 @@
 import type { SprintOverview } from '@lscs/shared';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { Octokit } from 'octokit';
 import { afterAll, beforeEach, expect, test } from 'vitest';
 import * as t from '../src/db/schema.ts';
 import { phaseOf, ticketState } from '../src/features/sprints/status.ts';
-import { BOARDS_NOT_READ, syncSprints } from '../src/integrations/github-sprints.ts';
+import {
+  BOARDS_NOT_READ,
+  SHARED_BOARD_NOT_READ,
+  syncSharedSprints,
+  syncSprints,
+} from '../src/integrations/github-sprints.ts';
 import type { Fetch } from '../src/integrations/http.ts';
 import { recordSync } from '../src/jobs.ts';
 import { at, call, close, db, reset, setNow, type Name, type World } from './world.ts';
@@ -254,7 +259,7 @@ test('an active project whose sprints stopped gets a warning', async () => {
   setNow(at('01-17', '23:59'));
   expect(await warning()).toBeNull();
   setNow(at('01-18', '00:01'));
-  const stopped = { last: { title: 'Sprint 1', endedOn: '2027-01-17' } };
+  const stopped = { missingFrom: null, last: { title: 'Sprint 1', endedOn: '2027-01-17' } };
   expect(await warning()).toEqual(stopped);
 
   // Planning the next one is enough, until every issue is taken out of it again.
@@ -269,11 +274,10 @@ test('an active project whose sprints stopped gets a warning', async () => {
   await recordSync(db, 'github', async () => '');
   expect(await warning()).toEqual(stopped);
 
-  // Exams are a good reason to have none, and so is not being worked on.
+  // Exams don't stop the work. Not being worked on does.
   const exams = { startsOn: '2027-01-18', endsOn: '2027-01-20', createdById: world.ids.boss };
   await db.insert(t.examModes).values(exams);
-  expect(await warning()).toBeNull();
-  await db.delete(t.examModes);
+  expect(await warning()).toEqual(stopped);
   await db.update(t.projects).set({ stage: 'paused' });
   expect(await warning()).toBeNull();
 });
@@ -293,6 +297,7 @@ test('a sprint with no end date counts as running, until it’s closed', async (
   // It has no end date, but closing it still makes it the latest one that ended.
   await sync(read('2027-01-15T04:00:00Z'), at('01-15'));
   expect((await project())?.noneRunning).toEqual({
+    missingFrom: null,
     last: { title: 'Sprint 2', endedOn: '2027-01-15' },
   });
   expect((await project())?.sprints.map((s) => s.title)).toEqual(['Sprint 2', 'Sprint 1']);
@@ -311,6 +316,113 @@ test('every page of issues is read, with who has them and how they ended', async
     { id: 1, assigneeLogins: ['Ana-GH'], dropped: false },
     { id: 2, closedAt: new Date('2027-01-15T00:00:00Z'), dropped: true },
   ]);
+});
+
+// --- The sprint every team shares ---
+
+const iteration = (id: string, startDate: string, title = `Sprint ${id}`) => ({
+  id,
+  title,
+  startDate,
+  duration: 14,
+});
+const sharedBoard = (iterations: unknown[], completedIterations: unknown[] = []) => ({
+  data: {
+    organization: {
+      projectV2: {
+        title: 'Tech sprints',
+        url: 'https://github.com/orgs/dlsu-lscs/projects/30',
+        fields: {
+          nodes: [{}, { id: 'field', configuration: { iterations, completedIterations } }],
+        },
+      },
+    },
+  },
+});
+const syncShared = (body: unknown) => {
+  const fetchFn: Fetch = async () =>
+    new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
+  const octokit = new Octokit({ request: { fetch: fetchFn }, throttle: { enabled: false } });
+  return syncSharedSprints(db, octokit, { org: 'dlsu-lscs', number: 30 });
+};
+
+test('every active project needs something in the shared sprint', async () => {
+  await db.insert(t.projects).values([
+    { slug: 'align', name: 'Align', stage: 'active' },
+    { slug: 'old', name: 'Old', stage: 'live' },
+  ]);
+  await addIssues(1);
+  setNow(at('01-20'));
+  expect((await overview('boss')).shared).toBeNull();
+  await syncShared(
+    sharedBoard(
+      [iteration('2', '2027-01-18'), iteration('3', '2027-02-01')],
+      [iteration('1', '2027-01-04')],
+    ),
+  );
+  const inSecond = { projectItems: { nodes: [board('2', '2027-01-18')] } };
+  await sync(() => page([issue(1, inSecond)]), at('01-20'));
+  const found = await overview('boss');
+  expect(found.shared).toMatchObject({
+    last: { title: 'Sprint 1' },
+    current: { title: 'Sprint 2', startsOn: '2027-01-18', endsOn: '2027-01-31' },
+    next: { title: 'Sprint 3' },
+  });
+  expect(found.projects.map((p) => [p.project.slug, p.noneRunning])).toEqual([
+    ['align', { missingFrom: 'Sprint 2', last: null }],
+    ['vault', null],
+  ]);
+  expect(found.without).toEqual([]);
+
+  // Having a sprint of its own isn't the same as being in the shared one.
+  const own = { projectItems: { nodes: [board('9', '2027-01-18')] } };
+  await sync(() => page([issue(1, own)]), at('01-20'));
+  const vault = (await overview('boss', '?project=vault')).projects[0];
+  expect(vault?.noneRunning).toMatchObject({ missingFrom: 'Sprint 2' });
+});
+
+test('a shared sprint that’s moved, or taken off its board, is followed', async () => {
+  await syncShared(sharedBoard([iteration('1', '2027-01-04'), iteration('2', '2027-01-18')]));
+  await syncShared(sharedBoard([iteration('1', '2027-01-11')]));
+  expect(await db.query.sprints.findMany({ orderBy: t.sprints.id })).toMatchObject([
+    { startsOn: '2027-01-11', endsOn: '2027-01-24', firstEndsOn: '2027-01-17', shared: true },
+    { title: 'Sprint 2', shared: false },
+  ]);
+  // Reading a repo afterward doesn't make it a board of its own again.
+  await addIssues(1);
+  const inFirst = { projectItems: { nodes: [board('1', '2027-01-11')] } };
+  await sync(() => page([issue(1, inFirst)]), at('01-20'));
+  expect((await overview('boss')).shared?.current).toMatchObject({ title: 'Sprint 1' });
+});
+
+test('a shared board that can’t be read keeps what we had, and says why', async () => {
+  await syncShared(sharedBoard([iteration('1', '2027-01-11')]));
+  expect(await syncShared(refused('NOT_FOUND'))).toBe(SHARED_BOARD_NOT_READ);
+  expect(await syncShared(refused('FORBIDDEN'))).toBe(BOARDS_NOT_READ);
+  await expect(syncShared(refused('INTERNAL'))).rejects.toThrow();
+  const bare = sharedBoard([]);
+  bare.data.organization.projectV2.fields.nodes = [{}];
+  expect(await syncShared(bare)).toBe(SHARED_BOARD_NOT_READ);
+  expect(await db.query.sprints.findMany()).toMatchObject([{ shared: true }]);
+  // The admin page shows it, though the rest of the sync worked.
+  await recordSync(db, 'github', async () => SHARED_BOARD_NOT_READ);
+  const { body } = await call('admin', 'GET', '/admin/integrations');
+  expect(body[1]).toMatchObject({ name: 'github', lastError: SHARED_BOARD_NOT_READ });
+});
+
+test('a new story is due when its shared sprint ends', async () => {
+  await addIssues(1, 2);
+  await db.update(t.issues).set({ title: sql`'[STORY] ' || ${t.issues.title}` });
+  setNow(at('01-20'));
+  const due = async () =>
+    (await call('lead', 'GET', '/projects/vault')).body.stories.map(
+      (s: { dueOn: string }) => s.dueOn,
+    );
+  expect(await due()).toEqual([null, null]);
+  await syncShared(sharedBoard([iteration('2', '2027-01-18'), iteration('3', '2027-02-01')]));
+  const inThird = { projectItems: { nodes: [board('3', '2027-02-01')] } };
+  await sync(() => page([issue(1, inThird), issue(2)]), at('01-20'));
+  expect(await due()).toEqual(['2027-02-14', '2027-01-31']);
 });
 
 // --- Who sees what ---

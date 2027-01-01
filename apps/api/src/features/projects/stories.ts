@@ -1,7 +1,8 @@
 import type { IssueRef, NewStory } from '@lscs/shared';
-import { and, asc, eq, isNull } from 'drizzle-orm';
+import { and, asc, eq, gte, isNull } from 'drizzle-orm';
 import type { Db } from '../../db/client.ts';
 import * as t from '../../db/schema.ts';
+import { sharedSprints } from '../sprints/shared.ts';
 
 /** User stories, however each team writes them: [STORY], [US-04], or CR-US-02. */
 const STORY = /^(?:\[(?:STORY|US-?\d+)\]|CR-US-\d+\s*[—–-])\s*/i;
@@ -23,7 +24,11 @@ export function groupStories<T extends { title: string }>(issues: T[]) {
 }
 
 /** Open stories on GitHub that aren't part of any deliverable yet, by project. */
-export async function newStories(db: Db, projectId?: string): Promise<Map<string, NewStory[]>> {
+export async function newStories(
+  db: Db,
+  today: string,
+  projectId?: string,
+): Promise<Map<string, NewStory[]>> {
   const rows = await db
     .select({
       id: t.issues.id,
@@ -45,6 +50,16 @@ export async function newStories(db: Db, projectId?: string): Promise<Map<string
       ),
     )
     .orderBy(asc(t.repos.fullName), asc(t.issues.number));
+  const shared = await sharedSprints(db, today);
+  const inSprint = await db
+    .select({ issueId: t.sprintIssues.issueId, endsOn: t.sprints.endsOn })
+    .from(t.sprintIssues)
+    .innerJoin(t.sprints, eq(t.sprints.id, t.sprintIssues.sprintId))
+    .where(
+      and(eq(t.sprints.shared, true), isNull(t.sprintIssues.leftAt), gte(t.sprints.endsOn, today)),
+    )
+    .orderBy(asc(t.sprints.endsOn));
+  const endOf = new Map(inSprint.map((s) => [s.issueId, s.endsOn]));
   const accounts = await db.query.linkedAccounts.findMany();
   const personOf = new Map(accounts.map((a) => [a.githubLogin?.toLowerCase(), a.personId]));
   type Found = IssueRef & { projectId: string; assigneeLogins: string[] };
@@ -66,6 +81,8 @@ export async function newStories(db: Db, projectId?: string): Promise<Map<string
             .flatMap((i) => i.assigneeLogins)
             .map((login) => personOf.get(login.toLowerCase()))
             .find(Boolean) ?? null,
+        dueOn:
+          story.issues.map((i) => endOf.get(i.id)).find(Boolean) ?? shared?.current?.endsOn ?? null,
         issues: story.issues.map(({ id, label, title, url, open }) => ({
           id,
           label,

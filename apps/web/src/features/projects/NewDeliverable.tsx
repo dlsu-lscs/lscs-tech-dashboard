@@ -52,6 +52,7 @@ function DeliverableForm({
     ...(story && {
       title: story.title,
       ownerId: story.ownerId ?? '',
+      dueOn: story.dueOn ?? '',
       issueIds: story.issues.map((issue) => issue.id),
     }),
   };

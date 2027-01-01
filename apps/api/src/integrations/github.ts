@@ -5,7 +5,7 @@ import type { Config } from '../config.ts';
 import type { Database, Db } from '../db/client.ts';
 import * as t from '../db/schema.ts';
 import { conflict } from '../http/errors.ts';
-import { BOARDS_NOT_READ, readClosing, syncSprints } from './github-sprints.ts';
+import { BOARDS_NOT_READ, syncSharedSprints, readClosing, syncSprints } from './github-sprints.ts';
 import { withTimeout, type Fetch } from './http.ts';
 
 const user = z.object({ login: z.string(), type: z.string() });
@@ -178,7 +178,7 @@ export function createGithub(config: Config, fetchFn: Fetch = fetch) {
         .onConflictDoUpdate({ target: t.repos.id, set: { fullName: data.full_name, projectId } });
     },
 
-    catchUp: (db: Database, since: Date) => catchUp(db, since, forRepo),
+    catchUp: (db: Database, since: Date) => catchUp(db, since, forRepo, config.GITHUB_SPRINT_BOARD),
     readClosings: (db: Database, now: Date) => readClosings(db, now, forRepo),
   };
 }
@@ -227,9 +227,15 @@ type ForRepo = (
  * Fetches what changed since a time, to catch anything a webhook missed, and every sprint.
  * Only ever reads. Returns a note for the sync's record if something couldn't be read.
  */
-async function catchUp(db: Database, since: Date, forRepo: ForRepo): Promise<string> {
+async function catchUp(
+  db: Database,
+  since: Date,
+  forRepo: ForRepo,
+  sprintBoard: number | null,
+): Promise<string> {
   let readBoards = true;
-  for (const repo of await db.query.repos.findMany({ orderBy: asc(t.repos.fullName) })) {
+  const repos = await db.query.repos.findMany({ orderBy: asc(t.repos.fullName) });
+  for (const repo of repos) {
     const startedAt = new Date();
     // A repo read for the first time, such as one just connected, gets its whole history.
     // Otherwise only what changed, with an hour's overlap in case something changed mid-read.
@@ -263,7 +269,24 @@ async function catchUp(db: Database, since: Date, forRepo: ForRepo): Promise<str
     // Only after the whole repo was read, so a failed read is tried in full again next time.
     await db.update(t.repos).set({ syncedAt: startedAt }).where(eq(t.repos.id, repo.id));
   }
-  return readBoards ? '' : BOARDS_NOT_READ;
+  const note = await readSharedSprints(db, repos[0]?.fullName, forRepo, sprintBoard);
+  return readBoards ? note : BOARDS_NOT_READ;
+}
+
+/** The board belongs to the whole organization, so access through any one repo is enough. */
+async function readSharedSprints(
+  db: Database,
+  anyRepo: string | undefined,
+  forRepo: ForRepo,
+  number: number | null,
+) {
+  if (!number) {
+    await db.update(t.sprints).set({ shared: false }).where(eq(t.sprints.shared, true));
+    return '';
+  }
+  if (!anyRepo) return '';
+  const { octokit, at } = await forRepo(anyRepo);
+  return syncSharedSprints(db, octokit, { org: at.owner, number });
 }
 
 /**
@@ -290,12 +313,19 @@ async function readClosings(db: Database, now: Date, forRepo: ForRepo) {
 }
 
 /** For local use, with someone's own GitHub login instead of the LSCS app. */
-export function catchUpAsUser(db: Database, since: Date, token: string, fetchFn: Fetch = fetch) {
+export function catchUpAsUser(
+  db: Database,
+  since: Date,
+  token: string,
+  fetchFn: Fetch = fetch,
+  sprintBoard: number | null = null,
+) {
   const octokit = new Octokit({ auth: token, request: { fetch: withTimeout(fetchFn) } });
-  return catchUp(db, since, async (fullName) => {
+  const forRepo: ForRepo = async (fullName) => {
     const [owner = '', repo = ''] = fullName.split('/');
     return { octokit, at: { owner, repo } };
-  });
+  };
+  return catchUp(db, since, forRepo, sprintBoard);
 }
 
 /** Saves an event so GitHub gets an answer right away. It's processed afterward. */

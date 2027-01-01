@@ -222,6 +222,8 @@ export interface NewStory {
   issues: IssueRef[];
   /** Whoever has it on GitHub, if we know them, to suggest as its owner. */
   ownerId: string | null;
+  /** The last day of the shared sprint it's in, or of the running one, to suggest as its date. */
+  dueOn: string | null;
 }
 /** `no_end_date` can't be judged, because nothing says when its issues were due. */
 export type SprintPhase = 'current' | 'no_end_date' | 'ended' | 'upcoming';
@@ -256,13 +258,32 @@ export interface ProjectSprints {
   /** Issues missed in at least one sprint that are still open. Each counts once. */
   missedOpen: number;
   /**
-   * Set when an active project has no running sprint with issues in it, and none coming up.
-   * Never set in exam mode, or when project boards couldn't be read.
+   * Set when an active project has nothing in the sprint every team shares. Without a shared
+   * sprint, it's set when none of its own is running or coming up. Never set when project boards
+   * couldn't be read.
    */
-  noneRunning: { last: { title: string; endedOn: string } | null } | null;
+  noneRunning: {
+    /** The running sprint that has nothing from this project. */
+    missingFrom: string | null;
+    last: { title: string; endedOn: string } | null;
+  } | null;
   unplanned: { count: number; tickets: Ticket[] };
 }
+export interface SharedSprint {
+  id: string;
+  title: string;
+  url: string;
+  startsOn: string;
+  endsOn: string;
+}
+export interface SharedSprints {
+  current: SharedSprint | null;
+  next: SharedSprint | null;
+  last: SharedSprint | null;
+}
 export interface SprintOverview {
+  /** The sprints every team shares. Empty until their board is set up. */
+  shared: SharedSprints | null;
   projects: ProjectSprints[];
   /** Projects with no sprints on GitHub. */
   without: ProjectSprints['project'][];

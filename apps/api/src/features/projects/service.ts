@@ -67,10 +67,10 @@ const summarize = (
   next,
 });
 
-export async function listProjects(db: Db, actor: Actor): Promise<Projects> {
+export async function listProjects(db: Db, actor: Actor, now: Date): Promise<Projects> {
   const [rows, stories, next, teams] = await Promise.all([
     loadProjects(db, actor.yearId),
-    newStories(db),
+    newStories(db, manilaDate(now)),
     db
       .selectDistinctOn([t.deliverables.projectId], {
         projectId: t.deliverables.projectId,
@@ -157,7 +157,7 @@ export async function projectDetail(
   if (!project) throw notFound();
   const today = manilaDate(now);
   const [stories, deliverables, reviews, syncedAt] = await Promise.all([
-    newStories(db, project.id).then((found) => found.get(project.id) ?? []),
+    newStories(db, today, project.id).then((found) => found.get(project.id) ?? []),
     findDeliverables(db, actor.yearId, eq(t.deliverables.projectId, project.id)),
     db
       .select({

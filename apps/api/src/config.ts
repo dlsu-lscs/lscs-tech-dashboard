@@ -26,6 +26,13 @@ const schema = z
     GITHUB_APP_ID: optional,
     GITHUB_APP_PRIVATE_KEY: optional,
     GITHUB_WEBHOOK_SECRET: optional,
+    /** The number of the GitHub board with the sprints every team shares, if there is one. */
+    GITHUB_SPRINT_BOARD: z
+      .string()
+      .trim()
+      .regex(/^\d*$/)
+      .default('')
+      .transform((value) => Number(value) || null),
     DISCORD_BOT_TOKEN: optional,
     DISCORD_HEADS_CHANNEL_ID: optional,
     /** Integrations that are switched off are skipped and shown as off in the admin page. */

@@ -1,12 +1,15 @@
-import { and, eq, inArray, isNull, lte, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, lte, notInArray, sql } from 'drizzle-orm';
 import type { Octokit } from 'octokit';
 import { z } from 'zod';
-import type { Database } from '../db/client.ts';
+import type { Database, Transaction } from '../db/client.ts';
 import * as t from '../db/schema.ts';
 import { addDays } from '../time.ts';
 
 /** Saved with a sync that couldn't open project boards, so pages can say so. */
 export const BOARDS_NOT_READ = 'Project boards couldn’t be read, so their sprints are missing.';
+
+export const SHARED_BOARD_NOT_READ =
+  'The shared sprint board couldn’t be found, or it has no Iteration field. Check GITHUB_SPRINT_BOARD, and that the GitHub App can read organization projects.';
 
 /** Other milestones group work by feature, so only ones that call themselves a sprint count. */
 export const isSprint = (title: string) => /\bsprints?\b/i.test(title);
@@ -130,14 +133,16 @@ async function read(octokit: Octokit, at: { owner: string; repo: string }, withB
   return issues;
 }
 
-/** True when GitHub refused only because we aren't allowed to see project boards. */
-const notAllowed = (error: unknown) => {
+/** True when every reason GitHub gave for refusing is one of these. */
+const refusedFor = (error: unknown, types: string[]) => {
   const { errors } = z
     .object({ errors: z.array(z.object({ type: z.string().optional() })).min(1) })
     .catch({ errors: [{}] })
     .parse(error);
-  return errors.every((e) => e.type === 'INSUFFICIENT_SCOPES' || e.type === 'FORBIDDEN');
+  return errors.every((e) => e.type && types.includes(e.type));
 };
+/** GitHub refused only because we aren't allowed to see project boards. */
+const notAllowed = (error: unknown) => refusedFor(error, ['INSUFFICIENT_SCOPES', 'FORBIDDEN']);
 
 type NewSprint = typeof t.sprints.$inferInsert;
 function sprintsOf(i: Issue, repo: { id: number; fullName: string }): NewSprint[] {
@@ -173,6 +178,18 @@ function sprintsOf(i: Issue, repo: { id: number; fullName: string }): NewSprint[
   return found;
 }
 
+const saveSprint = (tx: Transaction, sprint: NewSprint) =>
+  tx
+    .insert(t.sprints)
+    .values({ ...sprint, firstEndsOn: sprint.endsOn })
+    .onConflictDoUpdate({
+      target: t.sprints.id,
+      set: {
+        ...sprint,
+        firstEndsOn: sql`coalesce(${t.sprints.firstEndsOn}, excluded.first_ends_on)`,
+      },
+    });
+
 async function save(
   db: Database,
   repo: { id: number; fullName: string },
@@ -206,18 +223,7 @@ async function save(
         current.add(`${sprint.id} ${i.fullDatabaseId}`);
       }
     }
-    for (const sprint of sprints.values()) {
-      await tx
-        .insert(t.sprints)
-        .values({ ...sprint, firstEndsOn: sprint.endsOn })
-        .onConflictDoUpdate({
-          target: t.sprints.id,
-          set: {
-            ...sprint,
-            firstEndsOn: sql`coalesce(${t.sprints.firstEndsOn}, excluded.first_ends_on)`,
-          },
-        });
-    }
+    for (const sprint of sprints.values()) await saveSprint(tx, sprint);
     for (const key of current) {
       const [sprintId = '', issueId = ''] = key.split(' ');
       await tx
@@ -291,4 +297,97 @@ export async function syncSprints(
     await save(db, repo, await read(octokit, at, false), ['milestone'], now);
     return false;
   }
+}
+
+const iterations = z.array(
+  z.object({
+    id: z.string(),
+    title: z.string(),
+    startDate: z.iso.date(),
+    duration: z.number().int().positive(),
+  }),
+);
+const boardAnswer = z.object({
+  organization: z.object({
+    projectV2: z.object({
+      title: z.string(),
+      url: z.url(),
+      fields: z.object({
+        nodes: z.array(
+          z.union([
+            z.object({
+              id: z.string(),
+              configuration: z.object({ iterations, completedIterations: iterations }),
+            }),
+            z.strictObject({}), // Other kinds of fields come back empty.
+          ]),
+        ),
+      }),
+    }),
+  }),
+});
+
+/**
+ * Copies the sprints every team shares, including ones no issue is in yet. Returns a note if the
+ * board couldn't be read, and then what we had stays.
+ */
+export async function syncSharedSprints(
+  db: Database,
+  octokit: Octokit,
+  at: { org: string; number: number },
+): Promise<string> {
+  let board;
+  try {
+    const answered = await octokit.graphql(
+      `query($org: String!, $number: Int!) {
+        organization(login: $org) {
+          projectV2(number: $number) {
+            title url
+            fields(first: 50) {
+              nodes {
+                ... on ProjectV2IterationField {
+                  id
+                  configuration {
+                    iterations { id title startDate duration }
+                    completedIterations { id title startDate duration }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }`,
+      at,
+    );
+    board = boardAnswer.parse(answered).organization.projectV2;
+  } catch (error) {
+    if (notAllowed(error)) return BOARDS_NOT_READ;
+    if (refusedFor(error, ['NOT_FOUND'])) return SHARED_BOARD_NOT_READ;
+    throw error;
+  }
+  const field = board.fields.nodes.find((f) => 'id' in f);
+  if (!field || !('id' in field)) return SHARED_BOARD_NOT_READ;
+  const { configuration } = field;
+  const found = [...configuration.completedIterations, ...configuration.iterations].map(
+    (i): NewSprint & { id: string } => ({
+      id: `board:${field.id}:${i.id}`,
+      kind: 'board',
+      title: i.title,
+      source: board.title,
+      url: board.url,
+      startsOn: i.startDate,
+      endsOn: addDays(i.startDate, i.duration - 1),
+      closedAt: null,
+      shared: true,
+    }),
+  );
+  await db.transaction(async (tx) => {
+    for (const sprint of found) await saveSprint(tx, sprint);
+    const ids = found.map((s) => s.id);
+    await tx
+      .update(t.sprints)
+      .set({ shared: false })
+      .where(and(eq(t.sprints.shared, true), notInArray(t.sprints.id, ids)));
+  });
+  return '';
 }

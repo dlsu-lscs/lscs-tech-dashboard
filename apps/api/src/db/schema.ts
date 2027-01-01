@@ -446,6 +446,8 @@ export const sprints = pgTable('sprints', {
   /** The first end date we saw, so moving the end doesn't hide what was missed. */
   firstEndsOn: day(),
   closedAt: instant(),
+  /** On the board that every team plans with. */
+  shared: boolean().notNull().default(false),
 });
 
 /** Kept after an issue leaves, because GitHub forgets which sprints an issue used to be in. */

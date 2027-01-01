@@ -405,6 +405,38 @@ test('the hourly check fills in what webhooks missed, for connected repos only',
   expect(asked.every((url) => url.startsWith('https://api.github.com/'))).toBe(true);
 });
 
+test('the shared sprint board is read once, and forgotten when it’s turned off', async () => {
+  const repos = [
+    { id: 1, fullName: 'dlsu-lscs/vault' },
+    { id: 2, fullName: 'dlsu-lscs/vault-web' },
+  ];
+  await db.insert(t.repos).values(repos.map((r) => ({ ...r, projectId: world.project.id })));
+  const sprint = { id: '1', title: 'Sprint 1', startDate: '2027-01-18', duration: 14 };
+  const configuration = { iterations: [sprint], completedIterations: [] };
+  const projectV2 = {
+    title: 'Tech sprints',
+    url: 'https://github.com/orgs/dlsu-lscs/projects/30',
+    fields: { nodes: [{ id: 'field', configuration }] },
+  };
+  const asked: unknown[] = [];
+  const fetchFn: Fetch = async (input, init) => {
+    const { variables } = JSON.parse(String(init?.body ?? '{}'));
+    if (variables?.org) asked.push(variables);
+    const body = !String(input).endsWith('/graphql')
+      ? []
+      : variables.org
+        ? { data: { organization: { projectV2 } } }
+        : NO_SPRINTS;
+    return new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
+  };
+  const shared = async () => (await db.query.sprints.findMany()).map((s) => s.shared);
+  expect(await catchUpAsUser(db, at('01-18'), 'token', fetchFn, 30)).toBe('');
+  expect(asked).toEqual([{ org: 'dlsu-lscs', number: 30 }]);
+  expect(await shared()).toEqual([true]);
+  await catchUpAsUser(db, at('01-18'), 'token', fetchFn);
+  expect(await shared()).toEqual([false]);
+}, 20_000);
+
 test('a newly connected repo gets its whole history, and the others only what changed', async () => {
   await db.insert(t.repos).values([
     {

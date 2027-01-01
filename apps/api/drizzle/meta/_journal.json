@@ -50,6 +50,13 @@
       "when": 1798793255415,
       "tag": "0006_github_stories",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1798798437170,
+      "tag": "0007_shared_sprints",
+      "breakpoints": true
     }
   ]
 }

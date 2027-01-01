@@ -11,6 +11,7 @@ import { PageTitle, Section } from '@/components/Section';
 import { StatCards } from '@/components/StatCards';
 import { ProjectSprints } from '@/features/sprints/ProjectSprints';
 import { BoardsNotRead } from '@/features/sprints/ProjectSprintsSection';
+import { formatDay } from '@/lib/format';
 import { sprintsOptions } from '@/lib/queries';
 
 const sum = (all: Data[], of: (p: Data) => number) => all.reduce((n, p) => n + of(p), 0);
@@ -29,7 +30,14 @@ export default function SprintsPage() {
   );
 }
 
-function Overview({ projects, without, boardsRead, githubStale, githubSyncedAt }: SprintOverview) {
+function Overview({
+  shared,
+  projects,
+  without,
+  boardsRead,
+  githubStale,
+  githubSyncedAt,
+}: SprintOverview) {
   const open = (p: Data) =>
     p.sprints
       .filter((s) => s.phase === 'current' || s.phase === 'no_end_date')
@@ -39,17 +47,41 @@ function Overview({ projects, without, boardsRead, githubStale, githubSyncedAt }
   const missed = sum(projects, (p) => p.missedOpen);
   const unassigned = sum(projects, (p) => open(p).filter((t) => !t.assigned).length);
   const idle = projects.filter((p) => p.noneRunning);
+  const nobodyPlanned = boardsRead && shared !== null && !shared.current;
+  const sprint = shared?.current?.title;
   return (
     <>
-      {(!boardsRead || githubStale || idle.length > 0) && (
+      {shared?.current && (
+        <p>
+          Every team is in{' '}
+          <a
+            href={shared.current.url}
+            target="_blank"
+            rel="noreferrer"
+            className="font-medium underline underline-offset-4"
+          >
+            {shared.current.title}
+          </a>
+          , {formatDay(shared.current.startsOn)} to {formatDay(shared.current.endsOn)}.
+        </p>
+      )}
+      {(!boardsRead || githubStale || nobodyPlanned || idle.length > 0) && (
         <div className="grid gap-3">
           {!boardsRead && <BoardsNotRead />}
           {githubStale && <GithubStale syncedAt={githubSyncedAt} />}
-          {idle.length > 0 && (
+          {nobodyPlanned && (
             <Notice>
-              {idle.length === 1
-                ? '1 active project has no sprint running: '
-                : `${idle.length} active projects have no sprint running: `}
+              No shared sprint is running.
+              {shared.last && ` ${shared.last.title} ended ${formatDay(shared.last.endsOn)}.`}{' '}
+              {shared.next
+                ? `${shared.next.title} starts ${formatDay(shared.next.startsOn)}.`
+                : 'Add the next one to the shared board on GitHub.'}
+            </Notice>
+          )}
+          {idle.length > 0 && !nobodyPlanned && (
+            <Notice>
+              {idle.length === 1 ? '1 active project has ' : `${idle.length} active projects have `}
+              {sprint ? `nothing in ${sprint}: ` : 'no sprint running: '}
               {idle.map(({ project }, i) => (
                 <Fragment key={project.id}>
                   {i > 0 && ', '}

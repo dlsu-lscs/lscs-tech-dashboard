@@ -142,7 +142,7 @@ export function createApp({
       .limit(500),
   );
 
-  route('get', '/projects', ({ actor }) => projects.listProjects(db, actor));
+  route('get', '/projects', ({ actor, now }) => projects.listProjects(db, actor, now));
   route('post', '/projects', ({ actor, req }) =>
     projects.createProject(db, actor, body.newProject.parse(req.body)),
   );

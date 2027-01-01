@@ -334,7 +334,8 @@ export async function integrations(db: Db, actor: Actor, config: Config): Promis
       where: eq(t.syncRuns.source, source),
       orderBy: desc(t.syncRuns.startedAt),
     });
-    return latest?.ok === false ? latest.message : null;
+    // One that worked can still have a note, such as what it couldn't read.
+    return latest?.message || null;
   };
   const syncs = await Promise.all(
     (['core', 'github'] as const).map(async (name) => ({
