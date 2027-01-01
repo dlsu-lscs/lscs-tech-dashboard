@@ -1,12 +1,12 @@
 import type { FollowUp, followUpAction } from '@lscs/shared';
-import { and, count, desc, eq, exists, gte, inArray, lt, lte, ne, or, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gte, inArray, lt, lte, ne, or, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import type { z } from 'zod';
-import type { Database, Db } from '../../db/client.ts';
+import type { Database, Db, Transaction } from '../../db/client.ts';
 import * as t from '../../db/schema.ts';
 import { conflict, forbidden, notFound } from '../../http/errors.ts';
 import { addDays, formatDate, manilaDate } from '../../time.ts';
-import { findDeliverables, type DeliverableRow } from '../deliverables/queries.ts';
+import { findDeliverables, isPullFor, type DeliverableRow } from '../deliverables/queries.ts';
 import { statusOf } from '../deliverables/status.ts';
 import type { Actor } from '../people/actor.ts';
 import { RULES } from '../settings.ts';
@@ -18,7 +18,6 @@ const inManila = (column: unknown) => sql`(${column} at time zone 'Asia/Manila')
 /** Opens the next step for every due date that passed in silence. Safe to run at any time. */
 export async function openFollowUps(db: Database, yearId: string, now: Date): Promise<number> {
   const today = manilaDate(now);
-  if (await examModeBetween(db, today, today)) return 0;
   const late = (
     await findDeliverables(
       db,
@@ -40,21 +39,19 @@ export async function openFollowUps(db: Database, yearId: string, now: Date): Pr
 async function wasSilent(db: Db, row: DeliverableRow, ownerId: string, dueOn: string) {
   const from = addDays(dueOn, -RULES.dueSoonDays);
   if (row.acceptedAt && manilaDate(row.acceptedAt) >= from) return false;
-  if (await examModeBetween(db, from, dueOn)) return false;
 
-  const [update] = await db
-    .select({ id: t.updates.id })
+  const updates = await db
+    .select({
+      authorId: t.updates.authorId,
+      progress: t.updates.progress,
+      createdAt: t.updates.createdAt,
+    })
     .from(t.updates)
-    .where(
-      and(
-        eq(t.updates.deliverableId, row.id),
-        eq(t.updates.authorId, ownerId),
-        gte(inManila(t.updates.createdAt), from),
-        lte(inManila(t.updates.createdAt), dueOn),
-      ),
-    )
-    .limit(1);
-  if (update) return false;
+    .where(and(eq(t.updates.deliverableId, row.id), lte(inManila(t.updates.createdAt), dueOn)))
+    .orderBy(desc(t.updates.createdAt));
+  if (updates.some((u) => u.authorId === ownerId && manilaDate(u.createdAt) >= from)) return false;
+  // It was finished by then, and opened again later.
+  if (updates[0]?.progress === 'ready' || updates[0]?.progress === 'done') return false;
 
   const [blocked] = await db
     .select({ id: t.blockers.id })
@@ -69,29 +66,25 @@ async function wasSilent(db: Db, row: DeliverableRow, ownerId: string, dueOn: st
     .limit(1);
   if (blocked) return false;
 
-  // A linked pull request that waited too long for its first review isn't the owner's miss.
-  const [stuck] = await db
+  // Work on a pull request counts as an update. And one that waited too long for its first review
+  // isn't the owner's miss.
+  const pr = t.pullRequests;
+  const [excused] = await db
     .select({ id: t.pullRequests.id })
     .from(t.pullRequests)
     .where(
       and(
-        exists(
-          db
-            .select({ one: sql`1` })
-            .from(t.issues)
-            .where(
-              and(
-                eq(t.issues.deliverableId, row.id),
-                eq(t.issues.repoId, t.pullRequests.repoId),
-                sql`${t.issues.number} = any(${t.pullRequests.closesIssues})`,
-              ),
-            ),
+        isPullFor(sql`${row.id}::uuid`),
+        or(
+          ...[pr.readyAt, pr.firstReviewAt, pr.lastReviewAt, pr.mergedAt].map(
+            (at) => sql`${inManila(at)} between ${from}::date and ${dueOn}::date`,
+          ),
+          sql`least(coalesce(${t.pullRequests.firstReviewAt}, 'infinity'), (${dueOn}::date + 1)::timestamp at time zone 'Asia/Manila') - ${t.pullRequests.readyAt} > make_interval(hours => ${RULES.reviewHours})`,
         ),
-        sql`least(coalesce(${t.pullRequests.firstReviewAt}, 'infinity'), (${dueOn}::date + 1)::timestamp at time zone 'Asia/Manila') - ${t.pullRequests.readyAt} > make_interval(hours => ${RULES.reviewHours})`,
       ),
     )
     .limit(1);
-  return !stuck;
+  return !excused;
 }
 
 async function open(
@@ -120,6 +113,7 @@ async function open(
         and(
           eq(t.followUps.personId, personId),
           eq(t.followUps.termId, term.id),
+          eq(t.followUps.kind, 'missed'),
           ne(t.followUps.status, 'dismissed'),
         ),
       );
@@ -150,6 +144,56 @@ async function open(
   });
 }
 
+/**
+ * Needing emergency time again in the same term may mean someone has too much to do, so their lead
+ * asks. It isn't a miss, doesn't count toward the steps, and says nothing about the emergency.
+ */
+export async function openWorkloadCheckIn(
+  tx: Transaction,
+  row: DeliverableRow,
+  { personId, termId, dueOn }: { personId: string; termId: string; dueOn: string },
+  now: Date,
+) {
+  const [used] = await tx
+    .select({ n: count() })
+    .from(t.dateChanges)
+    .where(
+      and(
+        eq(t.dateChanges.personId, personId),
+        eq(t.dateChanges.termId, termId),
+        eq(t.dateChanges.kind, 'emergency'),
+      ),
+    );
+  if ((used?.n ?? 0) < RULES.emergenciesBeforeCheckIn) return;
+  // One conversation at a time is enough.
+  const waiting = await tx.query.followUps.findFirst({
+    where: and(
+      eq(t.followUps.personId, personId),
+      eq(t.followUps.kind, 'emergency'),
+      eq(t.followUps.status, 'open'),
+    ),
+  });
+  if (waiting) return;
+  const handlerId = [row.leadId, row.headId, ...row.divisionHeads.map((d) => d.id)].find(
+    (id) => id && id !== personId,
+  );
+  if (!handlerId) return;
+  await tx
+    .insert(t.followUps)
+    .values({
+      deliverableId: row.id,
+      dueOn,
+      personId,
+      termId,
+      kind: 'emergency',
+      step: 1,
+      handlerId,
+      openedAt: now,
+    })
+    .onConflictDoNothing();
+}
+
+/** Exam mode only quiets pings. Work that's due during exams is still due. */
 export async function examModeBetween(db: Db, from: string, to: string) {
   return db.query.examModes.findFirst({
     where: and(lte(t.examModes.startsOn, to), gte(t.examModes.endsOn, from)),
@@ -189,6 +233,7 @@ export async function listFollowUps(db: Db, actor: Actor): Promise<FollowUp[]> {
     .limit(200);
   return rows.map(({ followUp: f, ...r }) => ({
     id: f.id,
+    kind: f.kind,
     step: f.step as FollowUp['step'],
     person: { id: f.personId, name: r.personName },
     handler: { id: f.handlerId, name: r.handlerName },
@@ -204,7 +249,9 @@ export async function listFollowUps(db: Db, actor: Actor): Promise<FollowUp[]> {
     canHandle: f.status === 'open' && canHandle(actor, f),
     draft:
       f.status === 'open' && canHandle(actor, f)
-        ? draft(f.step, r.personName, r.title, f.dueOn)
+        ? f.kind === 'emergency'
+          ? workloadDraft(r.personName)
+          : draft(f.step, r.personName, r.title, f.dueOn)
         : null,
   }));
 }
@@ -220,6 +267,9 @@ function draft(step: number, name: string, title: string, dueOn: string): string
   }
   return `${start} This is the third time this term, so I’m giving this work to someone else. Let’s set a time to talk about your role.`;
 }
+
+const workloadDraft = (name: string) =>
+  `Hi ${name.split(' ')[0]}, you’ve needed extra time for an emergency more than once this term. You don’t need to tell me what happened. I only want to check that your work here still fits. Should we make it smaller, or hand something over for now?`;
 
 async function findVisible(db: Db, actor: Actor, id: string) {
   const [found] = await db

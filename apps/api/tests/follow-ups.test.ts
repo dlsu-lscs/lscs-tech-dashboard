@@ -2,6 +2,7 @@ import { eq } from 'drizzle-orm';
 import { afterAll, beforeEach, expect, test } from 'vitest';
 import * as t from '../src/db/schema.ts';
 import { deleteOldFollowUps, openFollowUps } from '../src/features/follow-ups/service.ts';
+import { addDays } from '../src/time.ts';
 import { at, call, close, db, deliverable, reset, setNow, type Name, type World } from './world.ts';
 
 let world: World;
@@ -64,13 +65,6 @@ test.each([
         openedById: world.ids.ana,
         openedAt: at('01-12'),
       })),
-  ],
-  [
-    'exam mode',
-    async () =>
-      void (await db
-        .insert(t.examModes)
-        .values({ startsOn: '2027-01-20', endsOn: '2027-01-21', createdById: world.ids.boss })),
   ],
   [
     'a linked pull request stuck in review',
@@ -147,6 +141,60 @@ test('an old update or a quickly reviewed pull request is no excuse', async () =
     updatedAt: NOW,
   });
   expect(await open()).toBe(1);
+});
+
+test('exams quiet pings, but a date missed during them still counts', async () => {
+  await db
+    .insert(t.examModes)
+    .values({ startsOn: '2027-01-18', endsOn: '2027-01-30', createdById: world.ids.boss });
+  await deliverable(world, { dueOn: LATE });
+  expect(await open()).toBe(1);
+});
+
+const emergency = async (day: string) => {
+  const { id } = await deliverable(world, { dueOn: day });
+  const body = { kind: 'emergency', dueOn: addDays(day, 3) };
+  expect((await call('ana', 'POST', `/deliverables/${id}/extensions`, body)).status).toBe(204);
+  return id;
+};
+
+test('a second emergency in a term opens one private check-in with their lead', async () => {
+  await emergency('2027-02-01');
+  expect(await all()).toEqual([]);
+  await emergency('2027-02-02');
+  await emergency('2027-02-03'); // one conversation at a time
+  expect(await all()).toMatchObject([
+    { kind: 'emergency', step: 1, personId: world.ids.ana, handlerId: world.ids.lead },
+  ]);
+  const [seen] = (await call('lead', 'GET', '/follow-ups')).body;
+  expect(seen).toMatchObject({ kind: 'emergency', canHandle: true });
+  expect(seen.draft).toContain('You don’t need to tell me what happened');
+  for (const who of ['ben', 'admin', 'lead2'] as const) {
+    expect((await call(who, 'GET', '/follow-ups')).body).toEqual([]);
+  }
+
+  // A new term starts from zero.
+  setNow(at('05-10'));
+  await emergency('2027-05-20');
+  expect(await all()).toHaveLength(1);
+});
+
+test('an emergency check-in isn’t a miss, and doesn’t move anyone up a step', async () => {
+  await emergency('2027-01-25');
+  const id = await emergency('2027-01-26');
+  await open(at('02-01')); // both were still missed in silence after that
+  const rows = await db.query.followUps.findMany();
+  expect(
+    rows
+      .filter((f) => f.kind === 'missed')
+      .map((f) => f.step)
+      .sort(),
+  ).toEqual([1, 2]);
+  // The same deliverable and date can have one of each.
+  await db.update(t.deliverables).set({ dueOn: '2027-01-26' }).where(eq(t.deliverables.id, id));
+  await open(at('02-01'));
+  const same = (await db.query.followUps.findMany()).filter((f) => f.dueOn === '2027-01-26');
+  expect(same.map((f) => f.kind).sort()).toEqual(['emergency', 'missed']);
 });
 
 test('misses start again each term, and dismissed ones don’t count', async () => {

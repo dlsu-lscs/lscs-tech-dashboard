@@ -53,12 +53,12 @@ export function Actions({ d }: { d: DeliverableDetail }) {
       {can.update && d.dueOn && !isWaitingForCheck && d.status !== 'late' && (
         <MoreTime d={d} dueOn={d.dueOn} />
       )}
-      {can.block && !d.openBlockerId && !isWaitingForCheck && (
+      {can.block && !d.blockedReason && !isWaitingForCheck && (
         <Fold title="Mark as blocked">
           <Form submit="Mark as blocked" onSubmit={({ reason }) => send('blockers', { reason })}>
             <LongField
               label="What’s in the way?"
-              hint={`${d.head.name} will be told.`}
+              hint="The Tech Lead is asked to help first."
               name="reason"
               required
               maxLength={500}
@@ -188,7 +188,8 @@ function MoreTime({ d, dueOn }: { d: DeliverableDetail; dueOn: string }) {
         </label>
         {emergency ? (
           <p className="text-sm text-muted-foreground">
-            You don’t need to explain, and nothing about it is saved.
+            You don’t need to explain. If you need this more than once in a term, your Project
+            Manager checks in privately about your workload. It isn’t a penalty.
           </p>
         ) : (
           <TextField label="Reason" name="reason" required maxLength={500} />
@@ -205,9 +206,10 @@ function Complete({ d }: { d: DeliverableDetail }) {
     <Fold title={ready ? 'Check this work' : 'Mark as done'} open={ready}>
       <div className="grid gap-4">
         <p>
-          Mark it as done only if it works and is live. A merged pull request alone isn’t enough.
+          Mark it as done only if you’ve checked that it works. A merged pull request alone isn’t
+          enough.
         </p>
-        <Form submit="It works and is live" onSubmit={() => send({ done: true })} />
+        <Form submit="It works" onSubmit={() => send({ done: true })} />
         {ready && (
           <Form
             submit="Send it back"

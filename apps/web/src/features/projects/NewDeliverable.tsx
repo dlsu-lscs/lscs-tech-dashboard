@@ -1,7 +1,7 @@
 'use client';
 
 import { zodResolver } from '@hookform/resolvers/zod';
-import { newDeliverable, type NewStory } from '@lscs/shared';
+import { newDeliverable, type NewStory, type ProjectDetail } from '@lscs/shared';
 import { useQuery } from '@tanstack/react-query';
 import { useId } from 'react';
 import { useForm } from 'react-hook-form';
@@ -21,40 +21,47 @@ const EMPTY = { title: '', ownerId: '', headId: '', dueOn: '' };
 const PROBLEM: Record<Name, string> = {
   title: 'Say what will be finished.',
   ownerId: 'Choose one owner.',
-  headId: 'Choose the head who decides if it slips.',
+  headId: 'Choose the head who steps in if the team can’t settle it.',
   dueOn: 'Choose a due date.',
 };
 
 /** With a story from GitHub, its title is filled in and its issues are linked. */
-export function NewDeliverable({ projectId, story }: { projectId: string; story?: NewStory }) {
+export function NewDeliverable({ project, story }: { project: ProjectDetail; story?: NewStory }) {
   return (
     <Fold title={story ? 'Add to the dashboard' : 'Add a deliverable'}>
       <Load query={useQuery(peopleOptions)} what="the member list">
-        {(people) => <DeliverableForm projectId={projectId} people={people} story={story} />}
+        {(people) => <DeliverableForm project={project} people={people} story={story} />}
       </Load>
     </Fold>
   );
 }
 
 function DeliverableForm({
-  projectId,
+  project,
   people,
   story,
 }: {
-  projectId: string;
+  project: ProjectDetail;
   people: PersonOption[];
   story?: NewStory | undefined;
 }) {
   const id = useId();
-  const start: Values = story
-    ? { ...EMPTY, title: story.title, issueIds: story.issues.map((issue) => issue.id) }
-    : EMPTY;
+  const start: Values = {
+    ...EMPTY,
+    headId: project.head?.id ?? '',
+    ...(story && {
+      title: story.title,
+      ownerId: story.ownerId ?? '',
+      dueOn: story.dueOn ?? '',
+      issueIds: story.issues.map((issue) => issue.id),
+    }),
+  };
   const { register, handleSubmit, reset, formState } = useForm<Values>({
     resolver: zodResolver(newDeliverable),
     defaultValues: start,
   });
   const add = useAction(
-    (values: Values) => request('POST', `/projects/${projectId}/deliverables`, values),
+    (values: Values) => request('POST', `/projects/${project.id}/deliverables`, values),
     () => reset(start),
   );
   const props = (name: Name) => ({

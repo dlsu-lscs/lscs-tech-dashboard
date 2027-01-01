@@ -1,4 +1,5 @@
-import { and, eq, isNull, lte, ne } from 'drizzle-orm';
+import type { Alarm, TeamCard, Teams } from '@lscs/shared';
+import { and, eq, ne, sql } from 'drizzle-orm';
 import type { Database, Db } from '../../db/client.ts';
 import * as t from '../../db/schema.ts';
 import {
@@ -11,10 +12,16 @@ import {
   weekday,
   weekStart,
 } from '../../time.ts';
-import { findDeliverables, needsDecision, type DeliverableRow } from '../deliverables/queries.ts';
+import {
+  findDeliverables,
+  needsDecision,
+  nextToAct,
+  type DeliverableRow,
+} from '../deliverables/queries.ts';
 import { statusOf, updatedThisWeek } from '../deliverables/status.ts';
 import { examModeBetween } from '../follow-ups/service.ts';
 import { lastGithubSync } from '../projects/service.ts';
+import { findTeams, isStuckInReview } from '../projects/teams.ts';
 import { RULES } from '../settings.ts';
 
 interface Ping {
@@ -34,7 +41,7 @@ export async function findPings(db: Database, yearId: string, now: Date, appUrl:
   if (hour < RULES.pingFromHour || hour >= RULES.pingUntilHour) return;
   if (await examModeBetween(db, today, today)) return;
 
-  const [open, divisionHeads, accounts] = await Promise.all([
+  const [open, divisionHeads, accounts, teams] = await Promise.all([
     findDeliverables(
       db,
       yearId,
@@ -45,19 +52,21 @@ export async function findPings(db: Database, yearId: string, now: Date, appUrl:
       .from(t.roleGrants)
       .where(and(eq(t.roleGrants.officerYearId, yearId), eq(t.roleGrants.role, 'division_head'))),
     db.query.linkedAccounts.findMany(),
+    findTeams(db, yearId, now),
   ]);
   const linked = new Map(accounts.map((a) => [a.personId, a]));
 
   const pings = [
-    ...open.flatMap((d) => forDeliverable(d, today, hour, divisionHeads, appUrl)),
+    ...open.flatMap((d) => forDeliverable(d, today, hour, appUrl)),
     ...(await forFollowUps(db, now, divisionHeads, appUrl)),
     ...(await forReviews(db, now, accounts, yearId)),
+    ...forAlarms(teams.teams, appUrl),
   ];
   if (weekday(today) === 6 && hour >= RULES.summaryHour) {
     pings.push({
       key: `summary:${weekStart(today)}`,
       to: null,
-      text: summary(open, today, appUrl),
+      text: summary(teams, open, today, appUrl),
     });
   }
 
@@ -88,18 +97,15 @@ export async function findPings(db: Database, yearId: string, now: Date, appUrl:
   if (rows.length > 0) await db.insert(t.notifications).values(rows).onConflictDoNothing();
 }
 
-function forDeliverable(
-  d: DeliverableRow,
-  today: string,
-  hour: number,
-  divisionHeads: { id: string }[],
-  appUrl: string,
-): Ping[] {
+function forDeliverable(d: DeliverableRow, today: string, hour: number, appUrl: string): Ping[] {
   if (!d.ownerId || !d.dueOn) return [];
   const due = d.dueOn;
   const link = `${appUrl}/deliverables/${d.id}`;
   const base = { teamId: d.teamId };
-  const fallback = { id: d.headId, name: d.ownerName ?? '' };
+  const fallback = {
+    id: d.leadId && d.leadId !== d.ownerId ? d.leadId : d.headId,
+    name: d.ownerName ?? '',
+  };
   if (d.acceptance === 'pending') {
     const text = `You’ve been asked to take on **${d.title}**, due ${formatDate(due)}. Accept it, or say you can’t: ${link}`;
     return [{ ...base, key: `offer:${d.id}:${d.ownerId}:${due}`, to: d.ownerId, fallback, text }];
@@ -109,29 +115,31 @@ function forDeliverable(
   const pings: Ping[] = [];
   const status = statusOf(d, today);
   if (status === 'ready') {
-    const checker = d.leadId && d.leadId !== d.ownerId ? d.leadId : d.headId;
-    pings.push({
+    return (nextToAct(d, 'ready', today)?.people ?? []).map(({ id }) => ({
       ...base,
-      key: `ready:${d.id}:${d.readyAt?.toISOString()}`,
-      to: checker,
-      text: `**${d.title}** is ready to check. Confirm it works and is live: ${link}`,
-    });
-    return pings;
+      key: `ready:${d.id}:${d.readyAt?.toISOString()}:${id}`,
+      to: id,
+      text: `**${d.title}** is ready to check. Confirm that it works: ${link}`,
+    }));
   }
   if (status === 'late') {
-    const text = `**${d.title}** was due ${formatDate(due)}. ${d.headName}, please decide within 24 hours: help, cut scope, move the date, or reassign it. ${link}`;
-    for (const to of new Set([d.ownerId, d.headId])) {
-      pings.push({ ...base, key: `late:${d.id}:${due}:${to}`, to, text });
-    }
-    if (needsDecision(d, today) && daysBetween(due, today) >= 2) {
-      for (const { id } of divisionHeads) {
-        pings.push({
-          key: `undecided:${d.id}:${due}:${id}`,
-          to: id,
-          teamId: d.teamId,
-          text: `Nobody has decided what to do about **${d.title}**, which was due ${formatDate(due)}. ${link}`,
-        });
-      }
+    const step = needsDecision(d, today) ? nextToAct(d, 'late', today) : null;
+    const was = `**${d.title}** was due ${formatDate(due)}`;
+    const next = step ? ` ${step.people.map((p) => p.name).join(' or ')} decides what’s next.` : '';
+    pings.push({
+      ...base,
+      key: `late:${d.id}:${due}:${d.ownerId}`,
+      to: d.ownerId,
+      text: `${was}.${next} Say where it stands: ${link}`,
+    });
+    const nobodyYet = step?.level === 'lead' ? '' : ', and nobody has decided what to do about it';
+    for (const { id } of step?.people ?? []) {
+      pings.push({
+        ...base,
+        key: `late:${d.id}:${due}:${id}`,
+        to: id,
+        text: `${was}${nobodyYet}. Please decide what’s next: help, cut scope, move the date, or reassign it. ${link}`,
+      });
     }
   } else {
     const left = daysBetween(today, due);
@@ -146,11 +154,11 @@ function forDeliverable(
       });
     }
   }
-  if (d.blockerId) {
+  for (const { id } of d.blockerId ? (nextToAct(d, 'blocked', today)?.people ?? []) : []) {
     pings.push({
       ...base,
-      key: `blocked:${d.blockerId}`,
-      to: d.headId,
+      key: `blocked:${d.blockerId}:${id}`,
+      to: id,
       text: `**${d.title}** is blocked: ${d.blockedReason}. Can you clear this, or point ${d.ownerName} to someone who can? ${link}`,
     });
   }
@@ -201,7 +209,7 @@ async function forReviews(
   const waiting = await db
     .select({
       pr: t.pullRequests,
-      leadId: t.projectAssignments.leadId,
+      leadId: sql<string>`coalesce(${t.projectAssignments.techLeadId}, ${t.projectAssignments.leadId})`,
       teamId: t.projectAssignments.teamId,
     })
     .from(t.pullRequests)
@@ -214,16 +222,7 @@ async function forReviews(
         eq(t.projectAssignments.officerYearId, yearId),
       ),
     )
-    .where(
-      and(
-        eq(t.projects.stage, 'active'),
-        eq(t.pullRequests.state, 'open'),
-        eq(t.pullRequests.draft, false),
-        eq(t.pullRequests.bot, false),
-        isNull(t.pullRequests.firstReviewAt),
-        lte(t.pullRequests.readyAt, new Date(now.getTime() - RULES.reviewHours * 3_600_000)),
-      ),
-    );
+    .where(and(eq(t.projects.stage, 'active'), isStuckInReview(now)));
   const byLogin = new Map(accounts.map((a) => [a.githubLogin?.toLowerCase(), a.personId]));
   return waiting.flatMap(({ pr, leadId, teamId }) => {
     const author = byLogin.get(pr.authorLogin.toLowerCase());
@@ -239,7 +238,29 @@ async function forReviews(
   });
 }
 
-const HEADINGS = {
+/** Goes to whoever's turn it is to act. The division head can see every alarm the whole time. */
+function forAlarms(teams: TeamCard[], appUrl: string): Ping[] {
+  return teams.flatMap(({ project, teamId, alarms }) =>
+    alarms.flatMap((alarm): Ping[] => {
+      // The Tech Lead already gets one ping for each pull request.
+      if (alarm.kind === 'stuck_review' && alarm.level === 'lead') return [];
+      return alarm.with.map(({ id }) => ({
+        key: `alarm:${alarm.kind}:${project.id}:${alarm.since}:${id}`,
+        to: id,
+        teamId,
+        text: `**${project.name}**: ${alarm.text} ${ASK[alarm.kind]} ${appUrl}/projects/${project.slug}`,
+      }));
+    }),
+  );
+}
+const ASK: Record<Alarm['kind'], string> = {
+  no_plan: 'Please plan at least one story with the team.',
+  quiet: 'Please check in with the team, and say what’s in the way.',
+  nothing_delivered: 'Please settle with the team what can be finished next.',
+  stuck_review: 'Please get these reviewed.',
+};
+
+const PROBLEMS = {
   not_ready: 'Not ready',
   late: 'Late',
   blocked: 'Blocked',
@@ -247,25 +268,49 @@ const HEADINGS = {
   ready: 'Ready to check',
 } as const;
 
-/** Each deliverable appears once, under its most serious problem. */
-export function summary(open: DeliverableRow[], today: string, appUrl: string): string {
-  const rows = open.map((d) => ({ d, status: statusOf(d, today) }));
-  const line = ({ d }: { d: DeliverableRow }) => {
+/** Team by team. Each deliverable appears once, under its most serious problem. */
+export function summary(
+  { shared, teams }: Pick<Teams, 'shared' | 'teams'>,
+  open: DeliverableRow[],
+  today: string,
+  appUrl: string,
+): string {
+  const line = (label: string, d: DeliverableRow) => {
     const moves =
       d.timesMoved > 0 ? `, moved ${d.timesMoved === 1 ? 'once' : `${d.timesMoved} times`}` : '';
-    return `- ${d.projectName}: ${d.title} (${d.ownerName ?? 'no owner'}, ${d.dueOn ? `due ${formatDate(d.dueOn)}` : 'no date'}${moves})`;
+    return `- ${label}: ${d.title} (${d.ownerName ?? 'no owner'}, ${d.dueOn ? `due ${formatDate(d.dueOn)}` : 'no date'}${moves})`;
   };
-  const blocks = Object.entries(HEADINGS).flatMap(([status, heading]) => {
-    const found = rows.filter((r) => r.status === status);
-    return found.length > 0 ? [`**${heading}**\n${found.map(line).join('\n')}`] : [];
+  const blocks = teams.map((card) => {
+    const mine = open
+      .filter((d) => d.projectId === card.project.id)
+      .map((d) => ({ d, status: statusOf(d, today) }));
+    const problems = Object.entries(PROBLEMS).flatMap(([status, label]) =>
+      mine.filter((m) => m.status === status).map(({ d }) => line(label, d)),
+    );
+    const soon = mine.filter(
+      ({ d, status }) =>
+        (status === 'on_track' || status === 'due_soon') &&
+        d.dueOn &&
+        daysBetween(today, d.dueOn) <= 7,
+    );
+    const { launch } = card;
+    const lines = [
+      ...card.alarms.map((a) => `- ⚠️ ${a.text}`),
+      ...problems,
+      ...soon.map(({ d }) => line('Due soon', d)),
+      ...(card.waitingMerges > 0 ? ['- Merged to main, and nobody has confirmed it’s live'] : []),
+      ...(card.isLive || launch ? [] : ['- No launch date yet']),
+      ...(launch?.isLate ? [`- Launch is late. It was planned for ${formatDate(launch.on)}`] : []),
+    ];
+    return [
+      `**${card.project.name}** (${card.team ?? 'no team'})`,
+      ...(lines.length > 0 ? lines : ['- Nothing is stuck.']),
+    ].join('\n');
   });
-  const soon = rows.filter(
-    ({ d, status }) =>
-      (status === 'on_track' || status === 'due_soon') &&
-      d.dueOn &&
-      daysBetween(today, d.dueOn) <= 7,
-  );
-  if (soon.length > 0) blocks.push(`**Due in the next 7 days**\n${soon.map(line).join('\n')}`);
-  if (blocks.length === 0) blocks.push('Nothing is late, blocked, at risk, or due this week.');
-  return [`**Tech division summary, ${formatDate(today)}**`, ...blocks, appUrl].join('\n\n');
+  const sprint = shared && (shared.current?.title ?? 'No sprint is running');
+  return [
+    `**Tech division summary, ${formatDate(today)}**${sprint ? ` · ${sprint}` : ''}`,
+    ...(blocks.length > 0 ? blocks : ['No project is active.']),
+    appUrl,
+  ].join('\n\n');
 }

@@ -107,7 +107,7 @@ it('takes work from an offer to done', () => {
   signIn('lead');
   cy.visit('/');
   cy.contains('a', 'Students can save resources').click();
-  cy.contains('button', 'It works and is live').click();
+  cy.contains('button', 'It works').click();
   cy.contains('span', 'Done').should('be.visible');
 });
 
@@ -148,15 +148,15 @@ it('moves a date with an extension, and explains when that isn’t allowed', () 
   fold('Ask for more time').contains('1 extension left');
 });
 
-it('lets the head decide on late work, and hides that it’s late from others', () => {
+it('lets the Project Manager decide on late work, and hides that it’s late from others', () => {
   signIn('cara');
   cy.visit('/projects/study-hub');
   cy.contains('li', 'Students can sign in').contains('In progress');
   cy.contains('Late').should('not.exist');
 
-  signIn('head');
+  signIn('lead');
   cy.visit('/');
-  cy.contains('Waiting for Harper Reyes to decide');
+  cy.contains('Waiting for Lane Cruz to decide');
   cy.contains('a', 'Students can sign in').click();
   openFold('Decide what happens next').within(() => {
     cy.get('select').first().select('Move the date');
@@ -196,7 +196,10 @@ it('starts a third project, and explains what another one is missing', () => {
   signIn('boss');
   cy.visit('/projects/campus-map');
   openFold('Choose the team').within(() => {
-    cy.get('select').select('Team 3 (Lee Garcia)');
+    cy.get('select[name=teamId]').select('Team 3');
+    cy.get('select[name=leadId] option:selected').should('have.text', 'Lee Garcia');
+    cy.get('select[name=techLeadId]').select('Lee Garcia');
+    cy.get('select[name=headId]').select('Harper Reyes');
     cy.contains('button', 'Save team').click();
     cy.contains('Saved.');
   });
@@ -245,18 +248,115 @@ it('shows what a sprint missed, even after it moved to the next one', () => {
     .and('not.contain', 'Ari Mendoza');
 });
 
-it('warns when an active project has no sprint running', () => {
+it('warns when an active project has nothing in the shared sprint', () => {
   signIn('boss');
   cy.visit('/sprints');
-  cy.contains('[role=status]', '1 active project has no sprint running').within(() => {
+  cy.contains('[role=status]', '1 active project has nothing in Sprint 2').within(() => {
     cy.contains('Study Hub').should('not.exist');
     cy.contains('a', 'Form Checker').click();
   });
   cy.location('pathname').should('eq', '/projects/form-checker');
-  cy.contains('No sprint is running with issues in it. The last one, Upload sprint, ended');
+  cy.contains('Nothing from this project is in Sprint 2, the sprint every team shares.');
+  cy.contains('The last one, Upload sprint, ended');
   cy.visit('/projects/study-hub');
   cy.contains('article h3', 'Sprint 2');
-  cy.contains('No sprint is running').should('not.exist');
+  cy.contains('Nothing from this project').should('not.exist');
+});
+
+it('shows the division head which team is in trouble, and who acts next', () => {
+  signIn('boss');
+  cy.visit('/');
+  const team = (name: string) => cy.contains('article h2', name).closest('article');
+  team('Study Hub').within(() => {
+    cy.contains('No story has been finished and checked since Sprint 1 started.');
+    cy.contains('Harper Reyes acts next.'); // Two days on, it's the head's turn.
+    cy.contains('li', 'Students can filter by course').should('contain', 'closed');
+    cy.contains('1 merge to confirm');
+    cy.contains('moved 1 time');
+  });
+  team('Form Checker').within(() => {
+    cy.contains('Nothing is planned in Sprint 2.');
+    cy.contains('Logan Tan acts next.');
+    cy.contains('No launch date yet');
+    cy.contains('a', 'Form Checker').click();
+  });
+  cy.location('pathname').should('eq', '/projects/form-checker');
+
+  signIn('lead');
+  cy.visit('/');
+  team('Study Hub');
+  cy.contains('article h2', 'Form Checker').should('not.exist');
+  signIn('ana');
+  cy.visit('/');
+  cy.contains('h1', 'Your commitments');
+  cy.contains('article h2', 'Study Hub').should('not.exist');
+});
+
+it('asks whether a merge to main is live, and remembers the answer', () => {
+  signIn('ana');
+  cy.visit('/projects/study-hub');
+  cy.contains('1 pull request merged to main. Is it live?');
+  cy.contains('The Project Manager or Tech Lead confirms this.');
+
+  signIn('tech');
+  cy.visit('/projects/study-hub');
+  // The page has another form with a “Live site” field, so this stays inside the question's.
+  cy.contains('button', 'Save answer')
+    .closest('form')
+    .within(() => {
+      cy.contains('button', 'Save answer').click();
+      cy.get('input[name=liveUrl]').then(($el) => {
+        expect(($el[0] as HTMLInputElement).validity.valueMissing).to.eq(true);
+      });
+      cy.contains('label', 'No, nothing new went live').click();
+      cy.get('input[name=liveUrl]').should('not.exist');
+      cy.contains('label', 'Yes, I opened it').click();
+      cy.get('input[name=liveUrl]').type('https://study.example.com');
+      cy.contains('button', 'Save answer').click();
+    });
+  cy.contains('Is it live?').should('not.exist');
+  cy.contains('dt', 'Launch').parent().should('contain', 'Live');
+  cy.contains('a', 'Live site').should('have.attr', 'href', 'https://study.example.com');
+});
+
+it('lets a team set its launch date once, and only their head move it', () => {
+  signIn('lead2');
+  cy.visit('/projects/form-checker');
+  openFold('Set the launch date').within(() => {
+    cy.get('input[name=launchOn]').type(inDays(30));
+    cy.contains('button', 'Set it').click();
+  });
+  cy.contains('dt', 'Launch').parent().should('not.contain', 'No launch date yet');
+  cy.contains('summary', 'the launch date').should('not.exist');
+
+  signIn('head');
+  cy.visit('/projects/form-checker');
+  openFold('Move the launch date').within(() => {
+    cy.get('input[name=launchOn]').clear().type(inDays(40));
+    cy.get('input[name=reason]').type('Waiting for the templates');
+    cy.contains('button', 'Move it').click();
+  });
+  cy.contains('moved 1 time');
+});
+
+it('fits on phones, tablets and desktops without scrolling sideways', () => {
+  signIn('boss');
+  for (const [path, text] of [
+    ['/', 'Nothing is planned in Sprint 2.'],
+    ['/projects/study-hub', 'Is it live?'],
+    ['/sprints', 'Every team is in'],
+  ] as const) {
+    for (const width of [375, 768, 1280]) {
+      cy.viewport(width, 740);
+      cy.visit(path);
+      cy.contains(text);
+      // Phones scroll the whole page. Wider screens scroll only the part below the header.
+      cy.get('html, main > header + *').each(($el) => {
+        const el = $el[0] as HTMLElement;
+        expect(el.scrollWidth, `${path} at ${width}px`).to.be.at.most(el.clientWidth);
+      });
+    }
+  }
 });
 
 it('adds members by hand while LSCS Core is off, and can remove their access', () => {

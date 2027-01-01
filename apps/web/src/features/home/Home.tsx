@@ -20,7 +20,8 @@ import { PageTitle, Section } from '@/components/Section';
 import { StatCards } from '@/components/StatCards';
 import { statusLabel } from '@/components/StatusBadge';
 import { plural } from '@/lib/format';
-import { attentionOptions, meOptions, projectsOptions } from '@/lib/queries';
+import { attentionOptions, meOptions, projectsOptions, teamsOptions } from '@/lib/queries';
+import { TeamCards } from './TeamCards';
 
 export function Home() {
   return (
@@ -75,10 +76,15 @@ function Commitments({ me }: { me: Me }) {
 function LeaderHome({ me }: { me: Me }) {
   return (
     <>
-      <PageTitle>What needs attention</PageTitle>
-      <Load query={useQuery(attentionOptions)} what="what needs attention">
-        {(items) => <Attention items={items} />}
+      <PageTitle>Teams</PageTitle>
+      <Load query={useQuery(teamsOptions)} what="the teams">
+        {(teams) => <TeamCards {...teams} />}
       </Load>
+      <Section title="What needs attention">
+        <Load query={useQuery(attentionOptions)} what="what needs attention">
+          {(items) => <Attention items={items} />}
+        </Load>
+      </Section>
       <Section title="Your commitments">
         <Commitments me={me} />
       </Section>

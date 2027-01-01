@@ -15,7 +15,7 @@ export function People({ canGiveRoles, meId }: { canGiveRoles: boolean; meId: st
     <Section title="People">
       {coreOn === true && (
         <p className="text-sm text-muted-foreground">
-          Names and positions come from LSCS Core, so change them there.
+          Who can use the dashboard, and their roles, come from LSCS Core, so change them there.
         </p>
       )}
       {coreOn === false && (
@@ -38,6 +38,7 @@ export function People({ canGiveRoles, meId }: { canGiveRoles: boolean; meId: st
                       p.position,
                       p.committee,
                       p.divisionHead && 'Division head',
+                      p.head && 'Head',
                       p.admin && 'Admin',
                     ]
                       .filter(Boolean)
@@ -61,8 +62,9 @@ export function People({ canGiveRoles, meId }: { canGiveRoles: boolean; meId: st
                       defaultValue={p.discordUserId ?? ''}
                     />
                   </Form>
-                  {p.id !== meId &&
-                    (canGiveRoles || !(p.divisionHead || p.admin || p.position === 'VP')) && (
+                  {coreOn === false &&
+                    p.id !== meId &&
+                    (canGiveRoles || !(p.divisionHead || p.head || p.admin)) && (
                       <Form
                         submit={p.active ? 'Remove their access' : 'Give their access back'}
                         variant="outline"
@@ -77,7 +79,7 @@ export function People({ canGiveRoles, meId }: { canGiveRoles: boolean; meId: st
                         </p>
                       </Form>
                     )}
-                  {canGiveRoles && (
+                  {coreOn === false && canGiveRoles && (
                     <Form
                       submit="Save roles"
                       variant="outline"

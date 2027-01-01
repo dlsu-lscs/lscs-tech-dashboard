@@ -5,8 +5,9 @@ import { and, eq } from 'drizzle-orm';
 import type { Config } from './config.ts';
 import type { Database } from './db/client.ts';
 import * as schema from './db/schema.ts';
+import { noCoreCheck, type CoreCheck } from './integrations/core-check.ts';
 
-export function createAuth(config: Config, db: Database) {
+export function createAuth(config: Config, db: Database, checkWithCore = noCoreCheck) {
   return betterAuth({
     appName: 'LSCS Tech Dashboard',
     baseURL: config.BETTER_AUTH_URL,
@@ -26,7 +27,7 @@ export function createAuth(config: Config, db: Database) {
       user: {
         create: {
           before: async (user) => {
-            await requireMember(db, user);
+            await requireMember(db, user, checkWithCore);
           },
         },
       },
@@ -35,12 +36,20 @@ export function createAuth(config: Config, db: Database) {
 }
 export type Auth = ReturnType<typeof createAuth>;
 
-/** Google proves who someone is. The member list decides whether they get in. */
-export async function requireMember(db: Database, user: { email: string; emailVerified: boolean }) {
-  const member =
-    user.emailVerified &&
-    (await db.query.people.findFirst({
-      where: and(eq(schema.people.email, user.email.toLowerCase()), eq(schema.people.active, true)),
-    }));
+/**
+ * Google proves who someone is. LSCS Core decides whether they get in, so it's asked first:
+ * someone given a role there today can sign in without waiting for the hourly sync.
+ * While Core is off, the list kept in the Admin page decides.
+ */
+export async function requireMember(
+  db: Database,
+  user: { email: string; emailVerified: boolean },
+  checkWithCore: CoreCheck = noCoreCheck,
+) {
+  if (!user.emailVerified) throw new APIError('FORBIDDEN', { message: 'not_a_member' });
+  await checkWithCore(user.email, new Date());
+  const member = await db.query.people.findFirst({
+    where: and(eq(schema.people.email, user.email.toLowerCase()), eq(schema.people.active, true)),
+  });
   if (!member) throw new APIError('FORBIDDEN', { message: 'not_a_member' });
 }

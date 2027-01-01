@@ -104,7 +104,9 @@ function Title({ d }: { d: DeliverableSummary }) {
         <p className="text-sm text-muted-foreground">{whyNotReady(d)}</p>
       )}
       {d.needsDecision && (
-        <p className="text-sm text-gold-text">Waiting for {d.head.name} to decide</p>
+        <p className="text-sm text-gold-text">
+          Waiting for {d.decidesNext.map((p) => p.name).join(' or ') || 'someone'} to decide
+        </p>
       )}
     </div>
   );
