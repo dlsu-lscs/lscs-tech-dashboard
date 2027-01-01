@@ -319,6 +319,37 @@ test('a newly connected repo gets its whole history, and the others only what ch
   expect(since.get('vault-web')).toBeNull();
 }, 20_000);
 
+test('a repo that can’t be connected says why, in words an admin can act on', async () => {
+  /** `app` is how GitHub answers the app checking itself. A wrong App ID gets a 404. */
+  const github = (status: number, over = {}, app = 200) =>
+    createGithub({ ...config, ...over }, async (input) => {
+      const url = String(input instanceof Request ? input.url : input);
+      const [code, body] = url.endsWith('/installation')
+        ? [status, status === 200 ? { id: 5 } : { message: 'No' }]
+        : url.endsWith('/app')
+          ? [app, app === 200 ? { slug: 'lscs-tech-dashboard' } : { message: 'No' }]
+          : [404, {}];
+      return new Response(JSON.stringify(body), {
+        status: code,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+  const reason = (g: ReturnType<typeof github>) =>
+    g.addRepo(db, 'dlsu-lscs/vault', world.project.id).then(
+      () => 'connected',
+      (error: Error) => error.message,
+    );
+  expect(await reason(github(404))).toContain('isn’t installed on that repo');
+  expect(await reason(github(401))).toContain('Check GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY');
+  expect(await reason(github(403))).toContain('isn’t allowed to read');
+  expect(await reason(github(200, { GITHUB_APP_PRIVATE_KEY: 'not a key' }))).toContain(
+    'private key can’t be used',
+  );
+  // A wrong App ID gets a 404 like a missing repo, but it's the app that's wrong.
+  expect(await reason(github(404, {}, 404))).toContain('Check GITHUB_APP_ID');
+  expect(await db.query.repos.findMany()).toHaveLength(0);
+});
+
 const story = (id: number, title: string, over = {}) => ({
   id,
   number: id,
