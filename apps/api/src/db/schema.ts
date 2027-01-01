@@ -198,9 +198,14 @@ export const projectAssignments = pgTable(
     teamId: uuid()
       .notNull()
       .references(() => teams.id),
+    /** The Project Manager. */
     leadId: uuid()
       .notNull()
       .references(() => people.id),
+    /** Empty only for projects assigned before these two were named. */
+    techLeadId: uuid().references(() => people.id),
+    /** The VP or Deputy VP who steps in when the team can't settle something. */
+    headId: uuid().references(() => people.id),
   },
   (t) => [primaryKey({ columns: [t.projectId, t.officerYearId] })],
 );

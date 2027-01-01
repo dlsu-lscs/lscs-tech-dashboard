@@ -62,7 +62,7 @@ async function requireActivePerson(db: Db, id: string) {
   if (!person) throw conflict('That person isn’t an active member.');
 }
 
-async function requireHead(db: Db, id: string, yearId: string) {
+export async function requireHead(db: Db, id: string, yearId: string) {
   const [found] = await db
     .select({ id: t.people.id })
     .from(t.people)

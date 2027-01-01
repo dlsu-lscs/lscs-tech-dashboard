@@ -36,6 +36,13 @@
       "when": 1798562070353,
       "tag": "0004_core_roles",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1798792971133,
+      "tag": "0005_project_roles",
+      "breakpoints": true
     }
   ]
 }

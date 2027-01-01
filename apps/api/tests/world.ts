@@ -161,6 +161,8 @@ export async function reset() {
     officerYearId: year.id,
     teamId: team.id,
     leadId: ids.lead,
+    techLeadId: ids.lead,
+    headId: ids.head,
   });
   return { year, term, nextTerm, team, team2, project, ids };
 }

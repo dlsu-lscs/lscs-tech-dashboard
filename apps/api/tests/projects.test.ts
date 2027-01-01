@@ -101,13 +101,52 @@ test('a project needs a team and a lead, and a team has one active project', asy
   const row = await db.query.projects.findFirst({ where: eq(t.projects.slug, 'align') });
   const id = row?.id ?? '';
   expect((await stage(id, 'active')).status).toBe(409);
-  const assign = (teamId: string, leadId: string) =>
-    call('boss', 'PUT', `/projects/${id}/assignment`, { teamId, leadId });
+  const assign = (teamId: string, leadId: string, over = {}) =>
+    call('boss', 'PUT', `/projects/${id}/assignment`, {
+      teamId,
+      leadId,
+      techLeadId: leadId,
+      headId: world.ids.head,
+      ...over,
+    });
   expect((await assign(world.team.id, world.ids.lead2)).status).toBe(409); // not on that team
   expect((await assign(world.team.id, world.ids.lead)).status).toBe(204);
   expect((await stage(id, 'active')).body.title).toContain('already working on CCS Vault');
   expect((await assign(world.team2.id, world.ids.lead2)).status).toBe(204);
   expect((await stage(id, 'active')).status).toBe(204);
+});
+
+test('a project names its Project Manager, Tech Lead and head, and all three can run it', async () => {
+  const assign = (who: Parameters<typeof call>[0], over = {}) =>
+    call(who, 'PUT', `/projects/${world.project.id}/assignment`, {
+      teamId: world.team.id,
+      leadId: world.ids.lead,
+      techLeadId: world.ids.ben,
+      headId: world.ids.head,
+      ...over,
+    });
+  for (const who of ['lead', 'head', 'admin'] as const) {
+    expect((await assign(who)).status).toBe(403);
+  }
+  expect((await assign('boss', { techLeadId: world.ids.lead2 })).status).toBe(409); // another team
+  expect((await assign('boss', { headId: world.ids.ana })).status).toBe(409); // not a head
+  expect((await assign('boss', { techLeadId: undefined })).status).toBe(400);
+  expect((await assign('boss')).status).toBe(204);
+
+  const as = async (who: Parameters<typeof call>[0]) =>
+    (await call(who, 'GET', '/projects/vault')).body;
+  expect(await as('ana')).toMatchObject({
+    lead: { name: 'lead Test' },
+    techLead: { name: 'ben Test' },
+    head: { name: 'head Test' },
+    can: { edit: false, propose: false },
+  });
+  for (const who of ['lead', 'ben', 'head'] as const) {
+    expect((await as(who)).can).toMatchObject({ edit: true, propose: true });
+  }
+  // Someone who stops being a head stops running the project too.
+  await db.delete(t.roleGrants).where(eq(t.roleGrants.personId, world.ids.head));
+  expect((await as('head')).can).toMatchObject({ edit: false, propose: false });
 });
 
 test('notes are edited by the lead or division head, and links must be web addresses', async () => {

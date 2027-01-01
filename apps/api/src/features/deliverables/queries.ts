@@ -27,6 +27,8 @@ export function findDeliverables(db: Db, yearId: string | null, where?: SQL) {
       headId: d.headId,
       headName: head.fullName,
       leadId: t.projectAssignments.leadId,
+      techLeadId: t.projectAssignments.techLeadId,
+      projectHeadId: t.projectAssignments.headId,
       teamId: t.projectAssignments.teamId,
       acceptance: d.acceptance,
       acceptedAt: d.acceptedAt,
@@ -73,7 +75,10 @@ export const isInvolved = (row: DeliverableRow, actor: Actor) =>
   actor.isDivisionHead || row.ownerId === actor.id || manages(row, actor);
 
 export const manages = (row: DeliverableRow, actor: Actor) =>
-  actor.isDivisionHead || row.headId === actor.id || actor.leadsProjects.has(row.projectId);
+  actor.isDivisionHead ||
+  row.headId === actor.id ||
+  actor.leadsProjects.has(row.projectId) ||
+  actor.headsProjects.has(row.projectId);
 
 /** Late, and nobody has decided what to do since the date passed. */
 export const needsDecision = (row: DeliverableRow, today: string) =>
