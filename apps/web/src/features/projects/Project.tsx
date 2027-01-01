@@ -12,6 +12,7 @@ import { request } from '@/lib/api';
 import { formatInstant, formatWait } from '@/lib/format';
 import { peopleOptions, projectOptions, projectsOptions } from '@/lib/queries';
 import { ProjectSprintsSection } from '@/features/sprints/ProjectSprintsSection';
+import { Delivery } from './Delivery';
 import { NewDeliverable } from './NewDeliverable';
 
 const STAGE_LABEL = {
@@ -63,6 +64,7 @@ export function Project({ slug }: { slug: string }) {
               </DocLink>
             </ul>
           </div>
+          <Delivery p={p} />
           <Section title="Deliverables">
             {p.deliverables.length > 0 ? (
               <DeliverableList items={p.deliverables} showProject={false} />

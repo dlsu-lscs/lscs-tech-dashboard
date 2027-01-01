@@ -14,6 +14,7 @@ import * as followUps from './features/follow-ups/service.ts';
 import { loadActor, type Actor } from './features/people/actor.ts';
 import { attention, me, setDms } from './features/people/me.ts';
 import * as projects from './features/projects/service.ts';
+import { confirmRelease, setLaunch } from './features/projects/shipping.ts';
 import { sprintOverview } from './features/sprints/service.ts';
 import { AppError, errorHandler, forbidden, notFound } from './http/errors.ts';
 import { noCoreCheck, type CoreCheck } from './integrations/core-check.ts';
@@ -154,6 +155,12 @@ export function createApp({
   );
   route('put', '/projects/:id/assignment', ({ actor, req }) =>
     projects.assign(db, actor, idOf(req), body.projectAssignment.parse(req.body)),
+  );
+  route('post', '/projects/:id/releases', ({ actor, req, now }) =>
+    confirmRelease(db, actor, idOf(req), body.releaseAnswer.parse(req.body), now),
+  );
+  route('post', '/projects/:id/launch-dates', ({ actor, req, now }) =>
+    setLaunch(db, actor, idOf(req), body.launchDate.parse(req.body), now),
   );
   route('patch', '/projects/:id/stage', ({ actor, req }) =>
     projects.changeStage(db, actor, idOf(req), body.stageChange.parse(req.body)),

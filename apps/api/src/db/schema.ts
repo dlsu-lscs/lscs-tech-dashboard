@@ -224,6 +224,46 @@ export const projectStageChanges = pgTable('project_stage_changes', {
   createdAt: createdAt(),
 });
 
+/** Someone's answer about what was merged to main. Each covers everything merged up to a time. */
+export const releases = pgTable(
+  'releases',
+  {
+    id: id(),
+    projectId: uuid()
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    mergedThrough: instant().notNull(),
+    /** False when nothing new went live. */
+    live: boolean().notNull(),
+    liveUrl: text(),
+    note: text().notNull().default(''),
+    confirmedById: uuid()
+      .notNull()
+      .references(() => people.id),
+    createdAt: createdAt(),
+  },
+  (t) => [unique().on(t.projectId, t.mergedThrough)],
+);
+
+/** Each row is a date that was set. The latest one counts, and the first one is never changed. */
+export const launchDates = pgTable(
+  'launch_dates',
+  {
+    id: id(),
+    projectId: uuid()
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    launchOn: day().notNull(),
+    /** Why it moved. Empty for the first one. */
+    reason: text().notNull().default(''),
+    setById: uuid()
+      .notNull()
+      .references(() => people.id),
+    createdAt: createdAt(),
+  },
+  (t) => [index().on(t.projectId)],
+);
+
 /** "Late", "blocked", "not ready" and "times moved" are worked out, never stored. */
 export const deliverables = pgTable(
   'deliverables',

@@ -43,6 +43,17 @@ export const projectAssignment = z.object({
   techLeadId: id,
   headId: id,
 });
+/** Answers whether what was merged to main, up to a time, is live. */
+export const releaseAnswer = z.object({
+  through: z.iso.datetime(),
+  live: z.boolean(),
+  liveUrl: optionalUrl.default(null),
+  note: z.string().trim().max(500).default(''),
+});
+export const launchDate = z.object({
+  launchOn: day,
+  reason: z.string().trim().max(500).default(''),
+});
 export const stageChange = z.object({ stage: z.enum(PROJECT_STAGES), reason: text(500) });
 
 const issueIds = z.array(z.number().int().positive()).max(50);
@@ -314,7 +325,30 @@ export interface WaitingReview {
   repo: string;
   waitingHours: number;
 }
+export interface Shipping {
+  /** When something last went live, by when it was merged. */
+  lastAt: string | null;
+  /** Merged to main, and nobody has said yet whether it's live. */
+  waiting: {
+    count: number;
+    since: string;
+    /** Sent back with the answer, so it never covers something they didn't see. */
+    through: string;
+    /** The latest few. */
+    pulls: { id: number; title: string; url: string }[];
+  } | null;
+}
+export interface Launch {
+  on: string;
+  firstOn: string;
+  timesMoved: number;
+  /** Why it was last moved. */
+  reason: string;
+  isLate: boolean;
+}
 export interface ProjectDetail extends ProjectSummary {
+  shipping: Shipping;
+  launch: Launch | null;
   works: string;
   missing: string;
   notesUpdatedAt: string | null;
@@ -326,7 +360,7 @@ export interface ProjectDetail extends ProjectSummary {
   stories: NewStory[];
   githubSyncedAt: string | null;
   githubStale: boolean;
-  can: { edit: boolean; propose: boolean; changeStage: boolean };
+  can: { edit: boolean; propose: boolean; changeStage: boolean; setLaunch: boolean };
 }
 export interface TeamSummary {
   id: string;

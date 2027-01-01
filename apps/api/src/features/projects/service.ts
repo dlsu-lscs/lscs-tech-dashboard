@@ -9,6 +9,7 @@ import { findDeliverables, toSummary } from '../deliverables/queries.ts';
 import { requireHead } from '../deliverables/service.ts';
 import type { Actor } from '../people/actor.ts';
 import { RULES } from '../settings.ts';
+import { findLaunches, findShipping } from './shipping.ts';
 import { newStories } from './stories.ts';
 
 type Person = { id: string; name: string } | null;
@@ -156,7 +157,7 @@ export async function projectDetail(
   const [project] = await loadProjects(db, actor.yearId, slug);
   if (!project) throw notFound();
   const today = manilaDate(now);
-  const [stories, deliverables, reviews, syncedAt] = await Promise.all([
+  const [stories, deliverables, reviews, syncedAt, shipping, launches] = await Promise.all([
     newStories(db, today, project.id).then((found) => found.get(project.id) ?? []),
     findDeliverables(db, actor.yearId, eq(t.deliverables.projectId, project.id)),
     db
@@ -182,9 +183,13 @@ export async function projectDetail(
       .orderBy(asc(t.pullRequests.readyAt))
       .limit(50),
     lastGithubSync(db),
+    findShipping(db, project.id),
+    findLaunches(db, today, project.id),
   ]);
   const next = deliverables.find((d) => d.acceptance === 'accepted' && d.progress !== 'done');
-  const runs = actor.leadsProjects.has(project.id) || actor.headsProjects.has(project.id);
+  const launch = launches.get(project.id) ?? null;
+  const heads = actor.headsProjects.has(project.id);
+  const runs = actor.leadsProjects.has(project.id) || heads;
   return {
     ...summarize(
       project,
@@ -192,6 +197,8 @@ export async function projectDetail(
       stories.length,
     ),
     stories,
+    shipping: shipping.get(project.id) ?? { lastAt: null, waiting: null },
+    launch,
     works: project.works,
     missing: project.missing,
     notesUpdatedAt: project.notesUpdatedAt?.toISOString() ?? null,
@@ -212,6 +219,9 @@ export async function projectDetail(
       edit: runs || actor.isDivisionHead,
       propose: project.stage === 'active' && (runs || actor.isHead || actor.isDivisionHead),
       changeStage: actor.isDivisionHead,
+      // The team sets it once. After that, moving it is their head's call.
+      setLaunch:
+        !project.liveUrl && (launch ? heads || actor.isDivisionHead : runs || actor.isDivisionHead),
     },
   };
 }
