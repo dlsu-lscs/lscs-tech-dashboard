@@ -1,4 +1,5 @@
-import { and, eq, isNull, lte, ne } from 'drizzle-orm';
+import type { Alarm, TeamCard } from '@lscs/shared';
+import { and, eq, ne, sql } from 'drizzle-orm';
 import type { Database, Db } from '../../db/client.ts';
 import * as t from '../../db/schema.ts';
 import {
@@ -15,6 +16,7 @@ import { findDeliverables, needsDecision, type DeliverableRow } from '../deliver
 import { statusOf, updatedThisWeek } from '../deliverables/status.ts';
 import { examModeBetween } from '../follow-ups/service.ts';
 import { lastGithubSync } from '../projects/service.ts';
+import { findTeams, isStuckInReview } from '../projects/teams.ts';
 import { RULES } from '../settings.ts';
 
 interface Ping {
@@ -34,7 +36,7 @@ export async function findPings(db: Database, yearId: string, now: Date, appUrl:
   if (hour < RULES.pingFromHour || hour >= RULES.pingUntilHour) return;
   if (await examModeBetween(db, today, today)) return;
 
-  const [open, divisionHeads, accounts] = await Promise.all([
+  const [open, divisionHeads, accounts, teams] = await Promise.all([
     findDeliverables(
       db,
       yearId,
@@ -45,6 +47,7 @@ export async function findPings(db: Database, yearId: string, now: Date, appUrl:
       .from(t.roleGrants)
       .where(and(eq(t.roleGrants.officerYearId, yearId), eq(t.roleGrants.role, 'division_head'))),
     db.query.linkedAccounts.findMany(),
+    findTeams(db, yearId, now),
   ]);
   const linked = new Map(accounts.map((a) => [a.personId, a]));
 
@@ -52,6 +55,7 @@ export async function findPings(db: Database, yearId: string, now: Date, appUrl:
     ...open.flatMap((d) => forDeliverable(d, today, hour, divisionHeads, appUrl)),
     ...(await forFollowUps(db, now, divisionHeads, appUrl)),
     ...(await forReviews(db, now, accounts, yearId)),
+    ...forAlarms(teams.teams, appUrl),
   ];
   if (weekday(today) === 6 && hour >= RULES.summaryHour) {
     pings.push({
@@ -201,7 +205,7 @@ async function forReviews(
   const waiting = await db
     .select({
       pr: t.pullRequests,
-      leadId: t.projectAssignments.leadId,
+      leadId: sql<string>`coalesce(${t.projectAssignments.techLeadId}, ${t.projectAssignments.leadId})`,
       teamId: t.projectAssignments.teamId,
     })
     .from(t.pullRequests)
@@ -214,16 +218,7 @@ async function forReviews(
         eq(t.projectAssignments.officerYearId, yearId),
       ),
     )
-    .where(
-      and(
-        eq(t.projects.stage, 'active'),
-        eq(t.pullRequests.state, 'open'),
-        eq(t.pullRequests.draft, false),
-        eq(t.pullRequests.bot, false),
-        isNull(t.pullRequests.firstReviewAt),
-        lte(t.pullRequests.readyAt, new Date(now.getTime() - RULES.reviewHours * 3_600_000)),
-      ),
-    );
+    .where(and(eq(t.projects.stage, 'active'), isStuckInReview(now)));
   const byLogin = new Map(accounts.map((a) => [a.githubLogin?.toLowerCase(), a.personId]));
   return waiting.flatMap(({ pr, leadId, teamId }) => {
     const author = byLogin.get(pr.authorLogin.toLowerCase());
@@ -238,6 +233,28 @@ async function forReviews(
       }));
   });
 }
+
+/** Goes to whoever's turn it is to act. The division head can see every alarm the whole time. */
+function forAlarms(teams: TeamCard[], appUrl: string): Ping[] {
+  return teams.flatMap(({ project, teamId, alarms }) =>
+    alarms.flatMap((alarm): Ping[] => {
+      // The Tech Lead already gets one ping for each pull request.
+      if (alarm.kind === 'stuck_review' && alarm.level === 'lead') return [];
+      return alarm.with.map(({ id }) => ({
+        key: `alarm:${alarm.kind}:${project.id}:${alarm.since}:${id}`,
+        to: id,
+        teamId,
+        text: `**${project.name}**: ${alarm.text} ${ASK[alarm.kind]} ${appUrl}/projects/${project.slug}`,
+      }));
+    }),
+  );
+}
+const ASK: Record<Alarm['kind'], string> = {
+  no_plan: 'Please plan at least one story with the team.',
+  quiet: 'Please check in with the team, and say what’s in the way.',
+  nothing_delivered: 'Please settle with the team what can be finished next.',
+  stuck_review: 'Please get these reviewed.',
+};
 
 const HEADINGS = {
   not_ready: 'Not ready',

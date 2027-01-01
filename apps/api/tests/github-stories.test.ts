@@ -8,7 +8,7 @@ import { readClosing, syncSprints } from '../src/integrations/github-sprints.ts'
 import type { Fetch } from '../src/integrations/http.ts';
 import { at, call, close, db, deliverable, reset, setNow, type World } from './world.ts';
 
-const REPO = { id: 1, fullName: 'dlsu-lscs/vault' };
+const REPO = { id: 701, fullName: 'dlsu-lscs/vault' };
 let world: World;
 beforeEach(async () => {
   world = await reset();
@@ -85,7 +85,7 @@ test('work nobody accepted can be finished, but never waits to be checked', () =
 const story = (id: number, over: Partial<typeof t.issues.$inferInsert> = {}) =>
   db.insert(t.issues).values({
     id,
-    repoId: 1,
+    repoId: REPO.id,
     number: id,
     title: `[STORY] Story ${id}`,
     url: `https://github.com/dlsu-lscs/vault/issues/${id}`,
@@ -98,7 +98,7 @@ const change = (id: number, values: Partial<typeof t.issues.$inferInsert>) =>
 const pull = (over: Partial<typeof t.pullRequests.$inferInsert> = {}) =>
   db.insert(t.pullRequests).values({
     id: 50,
-    repoId: 1,
+    repoId: REPO.id,
     number: 50,
     title: 'x',
     url: 'https://x.test',

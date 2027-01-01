@@ -9,6 +9,7 @@ import type {
   ProjectDetail,
   Projects,
   SprintOverview,
+  Teams,
 } from '@lscs/shared';
 import { queryOptions, useMutation, useQueryClient } from '@tanstack/react-query';
 import { get } from './api';
@@ -23,6 +24,10 @@ export const meOptions = queryOptions({ queryKey: ['me'], queryFn: () => get<Me>
 export const attentionOptions = queryOptions({
   queryKey: ['attention'],
   queryFn: () => get<DeliverableSummary[]>('/attention'),
+});
+export const teamsOptions = queryOptions({
+  queryKey: ['teams'],
+  queryFn: () => get<Teams>('/teams'),
 });
 export const projectsOptions = queryOptions({
   queryKey: ['projects'],

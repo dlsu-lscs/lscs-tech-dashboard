@@ -14,6 +14,7 @@ import { newStories } from './stories.ts';
 
 type Person = { id: string; name: string } | null;
 type ProjectRow = typeof t.projects.$inferSelect & {
+  teamId: string | null;
   teamName: string | null;
   lead: Person;
   techLead: Person;
@@ -23,10 +24,15 @@ const lead = alias(t.people, 'lead');
 const techLead = alias(t.people, 'tech_lead');
 const head = alias(t.people, 'head');
 
-async function loadProjects(db: Db, yearId: string | null, slug?: string): Promise<ProjectRow[]> {
+export async function loadProjects(
+  db: Db,
+  yearId: string | null,
+  slug?: string,
+): Promise<ProjectRow[]> {
   const rows = await db
     .select({
       project: t.projects,
+      teamId: t.teams.id,
       teamName: t.teams.name,
       lead: { id: lead.id, name: lead.fullName },
       techLead: { id: techLead.id, name: techLead.fullName },

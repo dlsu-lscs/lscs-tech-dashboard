@@ -8,14 +8,14 @@ beforeEach(async () => {
   world = await reset();
   await db
     .insert(t.repos)
-    .values({ id: 1, fullName: 'dlsu-lscs/vault', projectId: world.project.id });
+    .values({ id: 701, fullName: 'dlsu-lscs/vault', projectId: world.project.id });
 });
 afterAll(close);
 
 const merged = (id: number, day: string, over: Partial<typeof t.pullRequests.$inferInsert> = {}) =>
   db.insert(t.pullRequests).values({
     id,
-    repoId: 1,
+    repoId: 701,
     number: id,
     title: `Pull ${id}`,
     url: `https://github.com/dlsu-lscs/vault/pull/${id}`,

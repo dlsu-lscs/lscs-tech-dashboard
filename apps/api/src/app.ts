@@ -15,6 +15,7 @@ import { loadActor, type Actor } from './features/people/actor.ts';
 import { attention, me, setDms } from './features/people/me.ts';
 import * as projects from './features/projects/service.ts';
 import { confirmRelease, setLaunch } from './features/projects/shipping.ts';
+import { teamsFor } from './features/projects/teams.ts';
 import { sprintOverview } from './features/sprints/service.ts';
 import { AppError, errorHandler, forbidden, notFound } from './http/errors.ts';
 import { noCoreCheck, type CoreCheck } from './integrations/core-check.ts';
@@ -128,6 +129,7 @@ export function createApp({
   route('put', '/me/discord-dms', ({ actor, req }) =>
     setDms(db, actor, body.discordDms.parse(req.body).enabled),
   );
+  route('get', '/teams', ({ actor, now }) => teamsFor(db, actor, now));
   route('get', '/attention', ({ actor, now }) => attention(db, actor, now));
   /** Names only, for choosing an owner or a head. */
   route('get', '/people', async ({ actor }) =>

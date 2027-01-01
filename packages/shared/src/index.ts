@@ -346,6 +346,51 @@ export interface Launch {
   reason: string;
   isLate: boolean;
 }
+export type AlarmKind = 'no_plan' | 'quiet' | 'nothing_delivered' | 'stuck_review';
+export type AlarmLevel = 'lead' | 'head' | 'division_head';
+export interface Alarm {
+  kind: AlarmKind;
+  text: string;
+  /** The day it became a problem. */
+  since: string;
+  /** Whose turn it is to act. Empty when nobody is named for it. */
+  level: AlarmLevel | null;
+  with: PersonRef[];
+}
+export interface TeamCard {
+  project: { id: string; slug: string; name: string };
+  teamId: string | null;
+  team: string | null;
+  lead: PersonRef | null;
+  techLead: PersonRef | null;
+  head: PersonRef | null;
+  /** What's in the running shared sprint. Empty when none is running. */
+  plan: {
+    stories: { title: string; url: string; done: boolean }[];
+    otherIssues: number;
+  } | null;
+  shippedAt: string | null;
+  /** Merged to main, and nobody has said yet whether it's live. */
+  waitingMerges: number;
+  isLive: boolean;
+  launch: Launch | null;
+  hasRepos: boolean;
+  stuck: {
+    notReady: number;
+    late: number;
+    needsDecision: number;
+    blocked: number;
+    ready: number;
+  };
+  alarms: Alarm[];
+}
+export interface Teams {
+  shared: SharedSprints | null;
+  boardsRead: boolean;
+  githubSyncedAt: string | null;
+  githubStale: boolean;
+  teams: TeamCard[];
+}
 export interface ProjectDetail extends ProjectSummary {
   shipping: Shipping;
   launch: Launch | null;

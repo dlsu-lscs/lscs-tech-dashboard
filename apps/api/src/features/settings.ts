@@ -8,6 +8,12 @@ export const RULES = {
   emergencyMaxDays: 14,
   reviewHours: 48,
   followUpDays: 3,
+  /** A problem goes to the team's own lead first, then to their head, then the division head. */
+  headAfterDays: 2,
+  divisionHeadAfterDays: 4,
+  /** Something has to be planned by the end of a sprint's second day. */
+  planWithinDays: 2,
+  quietDays: 7,
   notesStaleDays: 30,
   githubStaleHours: 3,
   /** How many issues outside any sprint to list. The full number is always shown. */
