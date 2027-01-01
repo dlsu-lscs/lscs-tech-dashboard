@@ -345,6 +345,7 @@ export interface AdminPerson extends PersonRef {
   active: boolean;
   githubLogin: string | null;
   discordUserId: string | null;
+  head: boolean;
   divisionHead: boolean;
   admin: boolean;
 }

@@ -85,9 +85,24 @@ test('bad lists are refused as a whole, with a reason', async () => {
   );
 });
 
-test('while LSCS Core is connected, people are added there instead', async () => {
+test('while LSCS Core is connected, people, access and roles are changed there instead', async () => {
   config.INTEGRATIONS.push('core');
   expect((await add('boss', [person('dana')])).status).toBe(409);
+  expect((await access('boss', world.ids.ana, false)).status).toBe(409);
+  const roles = { divisionHead: false, admin: true };
+  expect((await call('boss', 'PUT', `/admin/people/${world.ids.ana}/roles`, roles)).status).toBe(
+    409,
+  );
+  expect((await call('ana', 'GET', '/me')).body.roles.admin).toBe(false);
+});
+
+test('the division head can make a head a member again, and roles leave them a head', async () => {
+  expect((await call('head', 'GET', '/me')).body.roles.head).toBe(true);
+  const roles = { divisionHead: false, admin: true };
+  await call('boss', 'PUT', `/admin/people/${world.ids.head}/roles`, roles);
+  expect((await call('head', 'GET', '/me')).body.roles).toMatchObject({ head: true, admin: true });
+  await add('boss', [{ name: 'Head', email: 'head@dlsu.edu.ph' }]);
+  expect((await call('head', 'GET', '/me')).body.roles.head).toBe(false);
 });
 
 test('an admin adding someone again keeps the position they already have', async () => {
@@ -141,7 +156,7 @@ const base = {
 test('integrations that are off need no settings, and ones that are on need all of theirs', () => {
   expect(loadConfig({ ...base, INTEGRATIONS: '' }).INTEGRATIONS).toEqual([]);
   expect(() => loadConfig({ ...base, INTEGRATIONS: 'core, discord' })).toThrow(
-    'Missing or invalid settings: CORE_API_URL, CORE_API_KEY, CORE_COMMITTEES, DISCORD_BOT_TOKEN, DISCORD_HEADS_CHANNEL_ID.',
+    'Missing or invalid settings: CORE_API_URL, CORE_API_KEY, DISCORD_BOT_TOKEN, DISCORD_HEADS_CHANNEL_ID.',
   );
   // Left unset, every integration is on, so a forgotten setting stops the app instead of hiding.
   expect(() => loadConfig(base)).toThrow('GITHUB_APP_ID');
@@ -154,7 +169,6 @@ test('integrations that are off need no settings, and ones that are on need all 
     GITHUB_WEBHOOK_SECRET: 's',
   });
   expect(github.GITHUB_APP_PRIVATE_KEY).toBe('line one\nline two');
-  expect(github.CORE_COMMITTEES).toEqual([]);
 });
 
 test('while Discord is off, follow-ups still open but no pings pile up for later', async () => {

@@ -40,12 +40,12 @@ In the 10 active project repos, from September 1 to December 21, 2026:
 | Role | Who | Can do |
 |---|---|---|
 | **Executive** | President, EVPs | See everything except private mentorship notes. Edit any project |
-| **Head** | VPs | Manage their department's people, projects, and deliverables |
+| **Head** | VPs and Deputy VPs of the Technology committees. The EVP for Technology is the division head | Manage their department's people, projects, and deliverables |
 | **Lead** | PMs and project tech leads | Manage their own projects |
 | **Officer** | Everyone else in LSCS Core | See the organization and projects, and update their own work |
 | **Admin** | Maintainers | Manage settings and integrations |
 
-Everyone signs in with their DLSU Google account. Positions come from LSCS Core, so access changes when a position changes. Someone removed from Core loses access within a day.
+Everyone signs in with their DLSU Google account. LSCS Core decides who can use the dashboard and with which role, so access changes when a position changes. Someone removed from Core loses access within minutes.
 
 ## Shared building blocks
 

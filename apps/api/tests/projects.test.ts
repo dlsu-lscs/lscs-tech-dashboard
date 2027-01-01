@@ -1,7 +1,7 @@
 import { eq } from 'drizzle-orm';
-import { afterAll, beforeEach, expect, test } from 'vitest';
+import { afterAll, beforeEach, expect, onTestFinished, test } from 'vitest';
 import * as t from '../src/db/schema.ts';
-import { call, close, db, reset, type World } from './world.ts';
+import { call, close, config, db, reset, type World } from './world.ts';
 
 let world: World;
 beforeEach(async () => {
@@ -119,6 +119,12 @@ test('every team is listed, including what a team without a project is doing', a
 });
 
 test('admins can’t give out roles, and nobody can lock themselves out', async () => {
+  // Roles are given here only while LSCS Core is off.
+  const before = [...config.INTEGRATIONS];
+  config.INTEGRATIONS.splice(0, Infinity, 'github');
+  onTestFinished(() => {
+    config.INTEGRATIONS.splice(0, Infinity, ...before);
+  });
   const roles = (who: Parameters<typeof call>[0], id: string, body: object) =>
     call(who, 'PUT', `/admin/people/${id}/roles`, body);
   expect((await roles('admin', world.ids.admin, { divisionHead: true, admin: true })).status).toBe(

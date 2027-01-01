@@ -57,12 +57,13 @@ for (const [key, fullName] of Object.entries(PEOPLE) as [Key, string][]) {
     personId: person.id,
     officerYearId: year.id,
     positionCode: key === 'head' ? 'VP' : key === 'boss' ? 'EVP' : 'MEM',
-    committeeCode: 'RND',
-    committeeName: 'Research and Development',
+    committeeCode: key === 'boss' ? 'CORE' : 'SI',
+    committeeName: key === 'boss' ? 'Technology' : 'Systems and Infrastructure',
   });
 }
 await db.insert(t.roleGrants).values([
   { personId: ids.boss, officerYearId: year.id, role: 'division_head' },
+  { personId: ids.head, officerYearId: year.id, role: 'head' },
   { personId: ids.admin, officerYearId: year.id, role: 'admin' },
 ]);
 

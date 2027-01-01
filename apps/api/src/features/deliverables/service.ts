@@ -1,6 +1,6 @@
 import type { DeliverableDetail, HistoryItem } from '@lscs/shared';
 import type * as body from '@lscs/shared';
-import { and, count, eq, inArray, isNull, or, sql } from 'drizzle-orm';
+import { and, count, eq, inArray, isNull, or } from 'drizzle-orm';
 import type { z } from 'zod';
 import type { Database, Db, Transaction } from '../../db/client.ts';
 import * as t from '../../db/schema.ts';
@@ -66,26 +66,17 @@ async function requireHead(db: Db, id: string, yearId: string) {
   const [found] = await db
     .select({ id: t.people.id })
     .from(t.people)
-    .leftJoin(
-      t.positions,
-      and(eq(t.positions.personId, t.people.id), eq(t.positions.officerYearId, yearId)),
-    )
-    .leftJoin(
+    .innerJoin(
       t.roleGrants,
       and(
         eq(t.roleGrants.personId, t.people.id),
         eq(t.roleGrants.officerYearId, yearId),
-        eq(t.roleGrants.role, 'division_head'),
+        inArray(t.roleGrants.role, ['head', 'division_head']),
       ),
     )
-    .where(
-      and(
-        eq(t.people.id, id),
-        eq(t.people.active, true),
-        sql`(${inArray(t.positions.positionCode, RULES.headPositions)} or ${t.roleGrants.role} is not null)`,
-      ),
-    );
-  if (!found) throw conflict('The head has to be a VP or the division head.');
+    .where(and(eq(t.people.id, id), eq(t.people.active, true)))
+    .limit(1);
+  if (!found) throw conflict('The head has to be a head or the division head.');
 }
 
 const requireFuture = (dueOn: string, now: Date) => {
