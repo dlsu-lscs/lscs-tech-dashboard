@@ -93,7 +93,12 @@ const project = async (
   summary: string,
   assigned?: [teamId: string | undefined, leadId: string, techLeadId: string],
 ) => {
-  const row = one(await db.insert(t.projects).values({ slug, name, stage, summary }).returning());
+  const row = one(
+    await db
+      .insert(t.projects)
+      .values({ slug, name, stage, summary, createdAt: ago(80) })
+      .returning(),
+  );
   if (assigned?.[0]) {
     await db.insert(t.projectAssignments).values({
       projectId: row.id,
@@ -231,8 +236,14 @@ await issue(13, 'Limit uploads to 10 MB', 'sample-ari');
 await issue(14, 'Handle expired sign-ins', null);
 await issue(15, 'Cache the course list', 'sample-bo');
 await issue(16, 'Log failed uploads', null);
+await issue(17, '[STORY] Students can filter by course', 'sample-bo', 1);
 await issue(21, 'Read the form’s title', null, 40, 3);
-const sprint = { kind: 'board' as const, source: 'Study Hub board', url: 'https://github.com' };
+const sprint = {
+  kind: 'board' as const,
+  source: 'Tech sprints',
+  url: 'https://github.com',
+  shared: true,
+};
 await db.insert(t.sprints).values([
   {
     ...sprint,
@@ -247,6 +258,7 @@ await db.insert(t.sprints).values([
     id: 'stopped',
     title: 'Upload sprint',
     source: 'Form Checker board',
+    shared: false,
     startsOn: day(-50),
     endsOn: day(-37),
     firstEndsOn: day(-37),
@@ -270,7 +282,37 @@ await db.insert(t.sprintIssues).values([
   { sprintId: 'two', issueId: 13 },
   { sprintId: 'two', issueId: 15 },
   { sprintId: 'two', issueId: 16 },
+  { sprintId: 'two', issueId: 17 },
 ]);
+// Something merged to main that nobody has confirmed, and a launch date that moved once.
+await db.insert(t.pullRequests).values({
+  id: 1,
+  repoId: 2,
+  number: 30,
+  title: 'feat: browse courses',
+  url: 'https://github.com/dlsu-lscs',
+  state: 'merged',
+  draft: false,
+  bot: false,
+  authorLogin: 'sample-bo',
+  baseBranch: 'main',
+  readyAt: ago(5),
+  firstReviewAt: ago(4),
+  lastReviewAt: ago(4),
+  mergedAt: ago(3),
+  updatedAt: ago(3),
+});
+await db.insert(t.launchDates).values([
+  { projectId: study, launchOn: day(14), setById: ids.lead, createdAt: ago(30) },
+  {
+    projectId: study,
+    launchOn: day(28),
+    reason: 'Search took longer than planned',
+    setById: ids.head,
+    createdAt: ago(6),
+  },
+]);
+await db.insert(t.syncRuns).values({ source: 'github', startedAt: now, finishedAt: now, ok: true });
 await openFollowUps(db, year.id, now);
 await pool.end();
 console.log(

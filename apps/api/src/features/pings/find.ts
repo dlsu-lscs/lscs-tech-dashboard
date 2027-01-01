@@ -138,7 +138,7 @@ function forDeliverable(d: DeliverableRow, today: string, hour: number, appUrl: 
         ...base,
         key: `late:${d.id}:${due}:${id}`,
         to: id,
-        text: `${was}${nobodyYet}. Please decide within 24 hours: help, cut scope, move the date, or reassign it. ${link}`,
+        text: `${was}${nobodyYet}. Please decide what’s next: help, cut scope, move the date, or reassign it. ${link}`,
       });
     }
   } else {
