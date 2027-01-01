@@ -99,7 +99,7 @@ In the **API** app, open its **terminal** and run, with your DLSU email and the 
 cd /app/apps/api
 node src/db/migrate.ts
 node src/db/setup.ts --email you@dlsu.edu.ph --name "Your Name" \
-  --year "41st LSCS" --from 2026-10-01 --to 2027-09-30 \
+  --year "41st LSCS" --from 2026-09-01 --to 2027-08-31 \
   --term "Term 2,2027-01-04,2027-04-10"
 ```
 
@@ -133,7 +133,45 @@ Then open the address and sign in with Google. In **Admin**, add members and tea
 
    It adds LSCS's projects from `src/db/lscs-projects.ts`, connects their repos, and reads their full history from GitHub, which takes about 10 minutes. It's safe to run again: it only adds what's missing and never deletes. Add `--stories` to also turn GitHub stories into deliverables with no owner or date, so leads can give each one an owner and a date. Without it, stories wait on each project page under "New stories on GitHub".
 
-After that, GitHub stays up to date through webhooks and an hourly check.
+6. **Set up the shared sprint.** In **dlsu-lscs → Projects**, make one board for the whole division and add an **Iteration** field set to two weeks. Put its number, from the end of its web address, in the API's environment and **Deploy**:
+
+   ```env
+   GITHUB_SPRINT_BOARD=<number>
+   ```
+
+   Nobody is warned about a team with no plan until this is set. In each board's **Workflows**, turn off **Auto-close issue**, so only a Project Manager closing a story counts as checking it.
+7. **Link GitHub accounts** in **Admin**, starting with the Project Managers.
+
+After that, GitHub stays up to date through webhooks and an hourly check. Boards are only read hourly.
+
+**Updating from a version before January 2027:** the first hourly check after deploying reads every repo in full again, which takes about 10 minutes. Nothing entered in the dashboard changes. Afterward, each project's page asks once whether everything merged to `main` so far is live.
+
+## 7. LSCS Core: who can use the dashboard, and their roles
+
+Once Core is connected, it decides who gets in. Everyone with a dashboard role there can sign in, with that role, and nobody else can. The Admin page then stops changing people, access and roles.
+
+1. **In [Core](https://core.dev.app.dlsu-lscs.org), open Connected tools and add the dashboard.** Give it these roles, and these rules for the Technology division:
+
+   | Role | Rule |
+   | --- | --- |
+   | `division_head` | EVP |
+   | `head` | VP, and Deputy VP |
+   | `member` | AVP, Committee Trainee, and Junior Officer |
+   | `admin` | None. Give it to a person, with a reason |
+
+   Regular members aren't officers, so Core only returns them if you give them `member` one by one.
+2. **Check the dashboard's officer year** matches Core's (September 1 to August 31), and that everyone added by hand is in Core with the same DLSU email, you included. Anyone missing loses access.
+3. **Make a key** for the dashboard in Core. It's shown only once, so put it straight into the API's environment, then **Deploy**:
+
+   ```env
+   INTEGRATIONS=core,github
+   CORE_API_URL=https://core.dev.api.dlsu-lscs.org
+   CORE_API_KEY=<the key>
+   ```
+
+4. In **Admin → Integrations**, run **Sync members from LSCS Core now**. The first sync of an officer year has to be confirmed. Check the list in Core before you confirm.
+
+After that, Core is asked about each person when they sign in and every 5 minutes while they use the dashboard, and everyone is synced every hour. If Core is down, the dashboard keeps its last answers. If Core gives nobody `division_head`, or more than 20% of people would disappear at once, the sync changes nothing and the reason shows in **Admin → Integrations**.
 
 ## After that
 
@@ -149,4 +187,6 @@ After that, GitHub stays up to date through webhooks and an hourly check.
 | 500 on `/api` with no `x-request-id` header | The request reached the web app, because the API's domain is missing or has a different host |
 | `Missing or invalid settings: ...` in the API's logs | The environment didn't reach the API: wrong app, wrong box, or not redeployed |
 | "Continue with Google" fails with a 500 | The database tables don't exist yet. Run `node src/db/migrate.ts` |
+| "The shared sprint board couldn’t be found" in Admin | `GITHUB_SPRINT_BOARD` is wrong, the board has no Iteration field, or the GitHub App can't read organization projects |
+| Core sync: "gives nobody a dashboard role" or "nobody the division_head role" | A rule is missing on Core's Connected tools page, or the key belongs to another tool |
 | `Cannot find module` in the terminal | The terminal isn't in `/app/apps/api`, or it's the web app's terminal |

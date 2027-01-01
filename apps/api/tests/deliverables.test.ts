@@ -174,7 +174,7 @@ test('two requests at once can’t both use the last extension', async () => {
   expect(results.map((r) => r.status).sort()).toEqual([204, 409]);
 });
 
-test('after the date passes, only the head can move it', async () => {
+test('after the date passes, the project’s own leads decide, and never the owner', async () => {
   const { id } = await deliverable(world, { dueOn: '2027-01-15' });
   expect((await more(id, '2027-01-20')).status).toBe(409);
   const decide = (who: Parameters<typeof call>[0]) =>
@@ -183,17 +183,45 @@ test('after the date passes, only the head can move it', async () => {
       note: 'Smaller scope',
       dueOn: '2027-01-25',
     });
-  for (const who of ['ana', 'lead', 'outsider', 'admin'] as const)
+  for (const who of ['ana', 'ben', 'lead2', 'outsider', 'admin'] as const)
     expect((await decide(who)).status).toBe(403);
-  expect((await call('head', 'GET', '/attention')).body[0]).toMatchObject({
-    status: 'late',
-    needsDecision: true,
-  });
-  expect((await decide('head')).status).toBe(204);
+  const next = async () => {
+    const [first] = (await call('head', 'GET', '/attention')).body;
+    return [first.needsDecision, first.decidesNext.map((p: { name: string }) => p.name)];
+  };
+  // The Project Manager has two days, then the head has two.
+  setNow(at('01-17'));
+  expect(await next()).toEqual([true, ['lead Test']]);
+  setNow(at('01-18'));
+  expect(await next()).toEqual([true, ['head Test']]);
+  setNow(at('01-20'));
+  expect(await next()).toEqual([true, ['boss Test']]);
+  expect((await decide('lead')).status).toBe(204); // their turn passing doesn't lock them out
   expect((await call('ana', 'GET', `/deliverables/${id}`)).body).toMatchObject({
     dueOn: '2027-01-25',
     originalDueOn: '2027-01-15',
   });
+});
+
+test('nobody decides about their own late work, except the division head', async () => {
+  const late = async (ownerId: string) =>
+    (await deliverable(world, { dueOn: '2027-01-15', ownerId })).id;
+  const decide = async (who: Parameters<typeof call>[0], id: string) =>
+    (await call(who, 'POST', `/deliverables/${id}/decisions`, { kind: 'help', note: 'x' })).status;
+  const [managers, heads, bosses] = [
+    await late(world.ids.lead),
+    await late(world.ids.head),
+    await late(world.ids.boss),
+  ];
+  expect(await decide('lead', managers)).toBe(403);
+  expect((await call('lead', 'GET', `/deliverables/${managers}`)).body).toMatchObject({
+    decidesNext: [{ name: 'head Test' }],
+    can: { decide: false },
+  });
+  expect(await decide('head', heads)).toBe(403);
+  expect(await decide('head', managers)).toBe(204);
+  expect(await decide('lead', heads)).toBe(204);
+  expect(await decide('boss', bosses)).toBe(204);
 });
 
 test('reassigned work has to be accepted again and keeps its original date', async () => {

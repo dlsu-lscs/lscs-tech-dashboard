@@ -11,9 +11,7 @@ import { examModesOptions } from '@/lib/queries';
 export function ExamMode() {
   return (
     <Section title="Exam mode">
-      <p className="text-sm text-muted-foreground">
-        Pauses all pings. Overdue work isn’t counted as a miss.
-      </p>
+      <p className="text-sm text-muted-foreground">Pauses all pings. Overdue work still counts.</p>
       <Load query={useQuery(examModesOptions)} what="exam dates">
         {(modes) =>
           modes.length === 0 ? (

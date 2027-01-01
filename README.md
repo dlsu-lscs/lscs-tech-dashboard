@@ -1,6 +1,6 @@
 # LSCS Tech Dashboard
 
-Shows what the LSCS tech division has committed to, who owns it, and what's late or blocked. Discord pings the right person when they need to act.
+Helps the LSCS tech division's leaders make sure every team delivers each sprint. It shows what each team planned and shipped, who owns what, what's stuck, and whose turn it is to act.
 
 **Status:** Release 1 is built and tested with made-up data. It isn't connected to the real LSCS Core, GitHub, Discord, or Google sign-in yet, and it isn't deployed. Each integration can stay off, and people can be added in the Admin page until LSCS Core is connected.
 
