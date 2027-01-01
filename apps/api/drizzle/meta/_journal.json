@@ -29,6 +29,41 @@
       "when": 1797926235969,
       "tag": "0003_repo_synced_at",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798562070353,
+      "tag": "0004_core_roles",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1798792971133,
+      "tag": "0005_project_roles",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798793255415,
+      "tag": "0006_github_stories",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1798798437170,
+      "tag": "0007_shared_sprints",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1798798558842,
+      "tag": "0008_shipping",
+      "breakpoints": true
     }
   ]
 }

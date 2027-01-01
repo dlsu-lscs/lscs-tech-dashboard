@@ -21,6 +21,7 @@ function fakeGithub(hidden: string[] = []) {
   const reads: Date[] = [];
   const github: Github = {
     verify: async () => false,
+    readClosings: async () => {},
     addRepo: async (tx, fullName, projectId) => {
       if (hidden.some((name) => fullName.endsWith(`/${name}`))) {
         throw conflict('The GitHub App can’t see that repo. Ask an org owner to add it.');

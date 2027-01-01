@@ -36,7 +36,24 @@ export const projectNotes = z.object({
   docsUrl: optionalUrl,
   handoffUrl: optionalUrl,
 });
-export const projectAssignment = z.object({ teamId: id, leadId: id });
+/** The lead is the Project Manager. The same person can also be the Tech Lead. */
+export const projectAssignment = z.object({
+  teamId: id,
+  leadId: id,
+  techLeadId: id,
+  headId: id,
+});
+/** Answers whether what was merged to main, up to a time, is live. */
+export const releaseAnswer = z.object({
+  through: z.iso.datetime(),
+  live: z.boolean(),
+  liveUrl: optionalUrl.default(null),
+  note: z.string().trim().max(500).default(''),
+});
+export const launchDate = z.object({
+  launchOn: day,
+  reason: z.string().trim().max(500).default(''),
+});
 export const stageChange = z.object({ stage: z.enum(PROJECT_STAGES), reason: text(500) });
 
 const issueIds = z.array(z.number().int().positive()).max(50);
@@ -189,9 +206,16 @@ export interface IssueRef {
 }
 export interface DeliverableDetail extends DeliverableSummary {
   declineNote: string | null;
+  /** Empty when the blocker came from GitHub, where it has to be cleared. */
   openBlockerId: string | null;
+  /** The issue on GitHub with the "blocked" label. */
+  blockedUrl: string | null;
   extensionsLeft: number;
   issues: IssueRef[];
+  /** Sub-issues of the linked stories. */
+  parts: IssueRef[];
+  /** Who has the story on GitHub, when that isn't the owner. Nothing changes here by itself. */
+  assignedOnGithub: string[];
   history: HistoryItem[];
   can: {
     accept: boolean;
@@ -207,6 +231,10 @@ export interface DeliverableDetail extends DeliverableSummary {
 export interface NewStory {
   title: string;
   issues: IssueRef[];
+  /** Whoever has it on GitHub, if we know them, to suggest as its owner. */
+  ownerId: string | null;
+  /** The last day of the shared sprint it's in, or of the running one, to suggest as its date. */
+  dueOn: string | null;
 }
 /** `no_end_date` can't be judged, because nothing says when its issues were due. */
 export type SprintPhase = 'current' | 'no_end_date' | 'ended' | 'upcoming';
@@ -241,13 +269,32 @@ export interface ProjectSprints {
   /** Issues missed in at least one sprint that are still open. Each counts once. */
   missedOpen: number;
   /**
-   * Set when an active project has no running sprint with issues in it, and none coming up.
-   * Never set in exam mode, or when project boards couldn't be read.
+   * Set when an active project has nothing in the sprint every team shares. Without a shared
+   * sprint, it's set when none of its own is running or coming up. Never set when project boards
+   * couldn't be read.
    */
-  noneRunning: { last: { title: string; endedOn: string } | null } | null;
+  noneRunning: {
+    /** The running sprint that has nothing from this project. */
+    missingFrom: string | null;
+    last: { title: string; endedOn: string } | null;
+  } | null;
   unplanned: { count: number; tickets: Ticket[] };
 }
+export interface SharedSprint {
+  id: string;
+  title: string;
+  url: string;
+  startsOn: string;
+  endsOn: string;
+}
+export interface SharedSprints {
+  current: SharedSprint | null;
+  next: SharedSprint | null;
+  last: SharedSprint | null;
+}
 export interface SprintOverview {
+  /** The sprints every team shares. Empty until their board is set up. */
+  shared: SharedSprints | null;
   projects: ProjectSprints[];
   /** Projects with no sprints on GitHub. */
   without: ProjectSprints['project'][];
@@ -262,7 +309,11 @@ export interface ProjectSummary {
   summary: string;
   stage: Stage;
   team: string | null;
+  /** The Project Manager. */
   lead: PersonRef | null;
+  techLead: PersonRef | null;
+  /** The VP or Deputy VP for this project. */
+  head: PersonRef | null;
   liveUrl: string | null;
   next: { title: string; dueOn: string } | null;
   newStories: number;
@@ -274,7 +325,30 @@ export interface WaitingReview {
   repo: string;
   waitingHours: number;
 }
+export interface Shipping {
+  /** When something last went live, by when it was merged. */
+  lastAt: string | null;
+  /** Merged to main, and nobody has said yet whether it's live. */
+  waiting: {
+    count: number;
+    since: string;
+    /** Sent back with the answer, so it never covers something they didn't see. */
+    through: string;
+    /** The latest few. */
+    pulls: { id: number; title: string; url: string }[];
+  } | null;
+}
+export interface Launch {
+  on: string;
+  firstOn: string;
+  timesMoved: number;
+  /** Why it was last moved. */
+  reason: string;
+  isLate: boolean;
+}
 export interface ProjectDetail extends ProjectSummary {
+  shipping: Shipping;
+  launch: Launch | null;
   works: string;
   missing: string;
   notesUpdatedAt: string | null;
@@ -286,7 +360,7 @@ export interface ProjectDetail extends ProjectSummary {
   stories: NewStory[];
   githubSyncedAt: string | null;
   githubStale: boolean;
-  can: { edit: boolean; propose: boolean; changeStage: boolean };
+  can: { edit: boolean; propose: boolean; changeStage: boolean; setLaunch: boolean };
 }
 export interface TeamSummary {
   id: string;
@@ -345,6 +419,7 @@ export interface AdminPerson extends PersonRef {
   active: boolean;
   githubLogin: string | null;
   discordUserId: string | null;
+  head: boolean;
   divisionHead: boolean;
   admin: boolean;
 }

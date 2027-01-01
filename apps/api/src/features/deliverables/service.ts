@@ -1,6 +1,6 @@
-import type { DeliverableDetail, HistoryItem } from '@lscs/shared';
+import type { DeliverableDetail, HistoryItem, IssueRef } from '@lscs/shared';
 import type * as body from '@lscs/shared';
-import { and, count, eq, inArray, isNull, or, sql } from 'drizzle-orm';
+import { and, count, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
 import type { z } from 'zod';
 import type { Database, Db, Transaction } from '../../db/client.ts';
 import * as t from '../../db/schema.ts';
@@ -62,30 +62,21 @@ async function requireActivePerson(db: Db, id: string) {
   if (!person) throw conflict('That person isn’t an active member.');
 }
 
-async function requireHead(db: Db, id: string, yearId: string) {
+export async function requireHead(db: Db, id: string, yearId: string) {
   const [found] = await db
     .select({ id: t.people.id })
     .from(t.people)
-    .leftJoin(
-      t.positions,
-      and(eq(t.positions.personId, t.people.id), eq(t.positions.officerYearId, yearId)),
-    )
-    .leftJoin(
+    .innerJoin(
       t.roleGrants,
       and(
         eq(t.roleGrants.personId, t.people.id),
         eq(t.roleGrants.officerYearId, yearId),
-        eq(t.roleGrants.role, 'division_head'),
+        inArray(t.roleGrants.role, ['head', 'division_head']),
       ),
     )
-    .where(
-      and(
-        eq(t.people.id, id),
-        eq(t.people.active, true),
-        sql`(${inArray(t.positions.positionCode, RULES.headPositions)} or ${t.roleGrants.role} is not null)`,
-      ),
-    );
-  if (!found) throw conflict('The head has to be a VP or the division head.');
+    .where(and(eq(t.people.id, id), eq(t.people.active, true)))
+    .limit(1);
+  if (!found) throw conflict('The head has to be a head or the division head.');
 }
 
 const requireFuture = (dueOn: string, now: Date) => {
@@ -189,7 +180,7 @@ export const update = (
     await save(tx, id, { progress: input.progress, readyAt });
   });
 
-/** The owner says it's ready. Someone else checks that it works and is live. */
+/** The owner says it's ready. Someone else checks that it works. */
 export const complete = (
   db: Database,
   actor: Actor,
@@ -206,6 +197,9 @@ export const complete = (
     requireOpen(row);
     if (input.done) {
       await save(tx, id, { progress: 'done', doneAt: now });
+      await tx
+        .insert(t.updates)
+        .values({ deliverableId: id, authorId: actor.id, progress: 'done', createdAt: now });
       await tx
         .update(t.blockers)
         .set({ clearedAt: now })
@@ -297,6 +291,9 @@ export const block = (db: Database, actor: Actor, id: string, reason: string, no
 export async function unblock(db: Database, actor: Actor, blockerId: string, now: Date) {
   const found = await db.query.blockers.findFirst({ where: eq(t.blockers.id, blockerId) });
   if (!found) throw notFound();
+  if (found.issueUrl && !found.clearedAt) {
+    throw conflict('This came from GitHub. Take the “blocked” label off there instead.');
+  }
   await change(db, actor, found.deliverableId, async (tx, row) => {
     if (!isInvolved(row, actor)) throw forbidden();
     await tx
@@ -387,6 +384,8 @@ export const linkIssues = (db: Database, actor: Actor, id: string, issueIds: num
     if (issueIds.length > 0) {
       await tx.update(t.issues).set({ deliverableId: id }).where(inArray(t.issues.id, issueIds));
     }
+    // Changing the links isn't the same as someone reopening the story.
+    await save(tx, id, { githubClosedAt: null });
   });
 
 export async function detail(
@@ -401,7 +400,7 @@ export async function detail(
   const isOwner = row.ownerId === actor.id;
   const isDone = row.progress === 'done';
   const open = row.acceptance === 'accepted' && !isDone;
-  const [issues, history, left] = await Promise.all([
+  const findIssues = (where: SQL) =>
     db
       .select({
         id: t.issues.id,
@@ -409,24 +408,49 @@ export async function detail(
         title: t.issues.title,
         url: t.issues.url,
         open: t.issues.open,
+        assigneeLogins: t.issues.assigneeLogins,
         repo: t.repos.fullName,
       })
       .from(t.issues)
       .innerJoin(t.repos, eq(t.repos.id, t.issues.repoId))
-      .where(eq(t.issues.deliverableId, id))
-      .orderBy(t.repos.fullName, t.issues.number),
+      .where(where)
+      .orderBy(t.repos.fullName, t.issues.number);
+  const toRef = (i: Awaited<ReturnType<typeof findIssues>>[number]): IssueRef => ({
+    id: i.id,
+    label: `${i.repo.split('/')[1]}#${i.number}`,
+    title: i.title,
+    url: i.url,
+    open: i.open,
+  });
+  const stories = db
+    .select({ id: t.issues.id })
+    .from(t.issues)
+    .where(eq(t.issues.deliverableId, id));
+  const [issues, parts, ownerAccount, history, left] = await Promise.all([
+    findIssues(eq(t.issues.deliverableId, id)),
+    findIssues(
+      sql`${inArray(t.issues.parentId, stories)} and ${t.issues.deliverableId} is distinct from ${id}::uuid`,
+    ),
+    row.ownerId
+      ? db.query.linkedAccounts.findFirst({ where: eq(t.linkedAccounts.personId, row.ownerId) })
+      : undefined,
     involved ? loadHistory(db, id) : [],
     isOwner ? extensionsLeft(db, actor.id, now) : 0,
   ]);
+  const ownerLogin = ownerAccount?.githubLogin?.toLowerCase();
+  const assigned = issues.flatMap((i) => i.assigneeLogins.map((login) => login.toLowerCase()));
   return {
     ...toSummary(row, actor, manilaDate(now)),
     declineNote: manager ? row.declineNote : null,
-    openBlockerId: involved ? row.blockerId : null,
+    openBlockerId: involved && !row.blockedUrl ? row.blockerId : null,
+    blockedUrl: involved ? row.blockedUrl : null,
     extensionsLeft: left,
-    issues: issues.map(({ repo, number, ...issue }) => ({
-      ...issue,
-      label: `${repo.split('/')[1]}#${number}`,
-    })),
+    issues: issues.map(toRef),
+    parts: parts.map(toRef),
+    assignedOnGithub:
+      involved && open && ownerLogin && assigned.length > 0 && !assigned.includes(ownerLogin)
+        ? [...new Set(assigned)]
+        : [],
     history,
     can: {
       accept: isOwner && row.acceptance === 'pending' && row.dueOn !== null && !isDone,
@@ -464,7 +488,7 @@ async function loadHistory(db: Db, id: string): Promise<HistoryItem[]> {
         note: t.updates.note,
       })
       .from(t.updates)
-      .innerJoin(t.people, eq(t.people.id, t.updates.authorId))
+      .leftJoin(t.people, eq(t.people.id, t.updates.authorId))
       .where(eq(t.updates.deliverableId, id)),
     db
       .select({
@@ -485,7 +509,7 @@ async function loadHistory(db: Db, id: string): Promise<HistoryItem[]> {
         reason: t.blockers.reason,
       })
       .from(t.blockers)
-      .innerJoin(t.people, eq(t.people.id, t.blockers.openedById))
+      .leftJoin(t.people, eq(t.people.id, t.blockers.openedById))
       .where(eq(t.blockers.deliverableId, id)),
     db
       .select({ ...by, at: t.decisions.createdAt, kind: t.decisions.kind, note: t.decisions.note })
@@ -496,7 +520,7 @@ async function loadHistory(db: Db, id: string): Promise<HistoryItem[]> {
   const items: HistoryItem[] = [
     ...updates.map((u) => ({
       at: u.at.toISOString(),
-      by: u.name,
+      by: u.name ?? 'GitHub',
       kind: 'update' as const,
       text: [PROGRESS[u.progress], u.note].filter(Boolean).join(': '),
     })),
@@ -508,7 +532,7 @@ async function loadHistory(db: Db, id: string): Promise<HistoryItem[]> {
     })),
     ...blockers.map((b) => ({
       at: b.at.toISOString(),
-      by: b.name,
+      by: b.name ?? 'GitHub',
       kind: 'blocked' as const,
       text: b.reason,
     })),

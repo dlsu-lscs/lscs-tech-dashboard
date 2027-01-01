@@ -1,12 +1,12 @@
 import type { FollowUp, followUpAction } from '@lscs/shared';
-import { and, count, desc, eq, exists, gte, inArray, lt, lte, ne, or, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gte, inArray, lt, lte, ne, or, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import type { z } from 'zod';
 import type { Database, Db } from '../../db/client.ts';
 import * as t from '../../db/schema.ts';
 import { conflict, forbidden, notFound } from '../../http/errors.ts';
 import { addDays, formatDate, manilaDate } from '../../time.ts';
-import { findDeliverables, type DeliverableRow } from '../deliverables/queries.ts';
+import { findDeliverables, isPullFor, type DeliverableRow } from '../deliverables/queries.ts';
 import { statusOf } from '../deliverables/status.ts';
 import type { Actor } from '../people/actor.ts';
 import { RULES } from '../settings.ts';
@@ -42,19 +42,18 @@ async function wasSilent(db: Db, row: DeliverableRow, ownerId: string, dueOn: st
   if (row.acceptedAt && manilaDate(row.acceptedAt) >= from) return false;
   if (await examModeBetween(db, from, dueOn)) return false;
 
-  const [update] = await db
-    .select({ id: t.updates.id })
+  const updates = await db
+    .select({
+      authorId: t.updates.authorId,
+      progress: t.updates.progress,
+      createdAt: t.updates.createdAt,
+    })
     .from(t.updates)
-    .where(
-      and(
-        eq(t.updates.deliverableId, row.id),
-        eq(t.updates.authorId, ownerId),
-        gte(inManila(t.updates.createdAt), from),
-        lte(inManila(t.updates.createdAt), dueOn),
-      ),
-    )
-    .limit(1);
-  if (update) return false;
+    .where(and(eq(t.updates.deliverableId, row.id), lte(inManila(t.updates.createdAt), dueOn)))
+    .orderBy(desc(t.updates.createdAt));
+  if (updates.some((u) => u.authorId === ownerId && manilaDate(u.createdAt) >= from)) return false;
+  // It was finished by then, and opened again later.
+  if (updates[0]?.progress === 'ready' || updates[0]?.progress === 'done') return false;
 
   const [blocked] = await db
     .select({ id: t.blockers.id })
@@ -69,29 +68,25 @@ async function wasSilent(db: Db, row: DeliverableRow, ownerId: string, dueOn: st
     .limit(1);
   if (blocked) return false;
 
-  // A linked pull request that waited too long for its first review isn't the owner's miss.
-  const [stuck] = await db
+  // Work on a pull request counts as an update. And one that waited too long for its first review
+  // isn't the owner's miss.
+  const pr = t.pullRequests;
+  const [excused] = await db
     .select({ id: t.pullRequests.id })
     .from(t.pullRequests)
     .where(
       and(
-        exists(
-          db
-            .select({ one: sql`1` })
-            .from(t.issues)
-            .where(
-              and(
-                eq(t.issues.deliverableId, row.id),
-                eq(t.issues.repoId, t.pullRequests.repoId),
-                sql`${t.issues.number} = any(${t.pullRequests.closesIssues})`,
-              ),
-            ),
+        isPullFor(sql`${row.id}::uuid`),
+        or(
+          ...[pr.readyAt, pr.firstReviewAt, pr.lastReviewAt, pr.mergedAt].map(
+            (at) => sql`${inManila(at)} between ${from}::date and ${dueOn}::date`,
+          ),
+          sql`least(coalesce(${t.pullRequests.firstReviewAt}, 'infinity'), (${dueOn}::date + 1)::timestamp at time zone 'Asia/Manila') - ${t.pullRequests.readyAt} > make_interval(hours => ${RULES.reviewHours})`,
         ),
-        sql`least(coalesce(${t.pullRequests.firstReviewAt}, 'infinity'), (${dueOn}::date + 1)::timestamp at time zone 'Asia/Manila') - ${t.pullRequests.readyAt} > make_interval(hours => ${RULES.reviewHours})`,
       ),
     )
     .limit(1);
-  return !stuck;
+  return !excused;
 }
 
 async function open(

@@ -82,7 +82,7 @@ function ProjectCard({ project: p }: { project: ProjectSummary }) {
       </Link>
       {p.summary && <p className="text-sm break-words">{p.summary}</p>}
       <p className="text-sm text-muted-foreground">
-        {p.team ? `${p.team}${p.lead ? `, led by ${p.lead.name}` : ''}` : 'No team'}
+        {p.team ? `${p.team}${p.lead ? `, run by ${p.lead.name}` : ''}` : 'No team'}
       </p>
       {p.stage === 'active' && (
         <p className="text-sm break-words">

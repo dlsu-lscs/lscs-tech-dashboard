@@ -107,7 +107,7 @@ it('takes work from an offer to done', () => {
   signIn('lead');
   cy.visit('/');
   cy.contains('a', 'Students can save resources').click();
-  cy.contains('button', 'It works and is live').click();
+  cy.contains('button', 'It works').click();
   cy.contains('span', 'Done').should('be.visible');
 });
 
@@ -196,7 +196,10 @@ it('starts a third project, and explains what another one is missing', () => {
   signIn('boss');
   cy.visit('/projects/campus-map');
   openFold('Choose the team').within(() => {
-    cy.get('select').select('Team 3 (Lee Garcia)');
+    cy.get('select[name=teamId]').select('Team 3');
+    cy.get('select[name=leadId] option:selected').should('have.text', 'Lee Garcia');
+    cy.get('select[name=techLeadId]').select('Lee Garcia');
+    cy.get('select[name=headId]').select('Harper Reyes');
     cy.contains('button', 'Save team').click();
     cy.contains('Saved.');
   });
