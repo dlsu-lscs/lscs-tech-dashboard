@@ -1,6 +1,7 @@
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeEach, expect, onTestFinished, test } from 'vitest';
 import * as t from '../src/db/schema.ts';
+import { RULES } from '../src/features/settings.ts';
 import { call, close, config, db, reset, type World } from './world.ts';
 
 let world: World;
@@ -28,17 +29,48 @@ async function project(slug: string) {
 const stage = (id: string, to: string, who: Parameters<typeof call>[0] = 'boss') =>
   call(who, 'PATCH', `/projects/${id}/stage`, { stage: to, reason: 'Planned at kickoff' });
 
-test('a fourth project can’t start, even when two people try at the same moment', async () => {
-  const [a, b, c] = [await project('a'), await project('b'), await project('c')];
-  expect((await stage(a.id, 'active')).status).toBe(204);
-  const results = await Promise.all([stage(b.id, 'active'), stage(c.id, 'active')]);
-  expect(results.map((r) => r.status).sort()).toEqual([204, 409]);
+test('one project past the limit can’t start, even when several people try at once', async () => {
+  // The test world already has one active project. Fill all but the last place.
+  for (let i = 2; i < RULES.activeProjects; i += 1) {
+    expect((await stage((await project(`p${i}`)).id, 'active')).status).toBe(204);
+  }
+  // Six at once for the last place, so a missing lock shows up every time, not by luck.
+  const racing = await Promise.all(['r1', 'r2', 'r3', 'r4', 'r5', 'r6'].map(project));
+  const results = await Promise.all(racing.map((p) => stage(p.id, 'active')));
+  expect(results.filter((r) => r.status === 204)).toHaveLength(1);
+  expect(results.filter((r) => r.status === 409)).toHaveLength(racing.length - 1);
   const active = await db.query.projects.findMany({ where: eq(t.projects.stage, 'active') });
-  expect(active).toHaveLength(3);
+  expect(active).toHaveLength(RULES.activeProjects);
 
+  // Pausing one frees a place again.
   await stage(world.project.id, 'paused');
-  const refused = results[0]?.status === 409 ? b : c;
-  expect((await stage(refused.id, 'active')).status).toBe(204);
+  const refused = racing[results.findIndex((r) => r.status === 409)];
+  expect((await stage(refused?.id ?? '', 'active')).status).toBe(204);
+});
+
+test('a stage change waits for any other one in progress, so the limit can’t be raced', async () => {
+  // Racing requests usually finish one after another, so this holds the lock on purpose.
+  // Without the lock, the request below would finish straight away.
+  const candidate = await project('p');
+  let release = () => {};
+  let locked = () => {};
+  const isLocked = new Promise<void>((resolve) => (locked = resolve));
+  const holding = db.transaction(async (tx) => {
+    await tx
+      .select({ id: t.officerYears.id })
+      .from(t.officerYears)
+      .where(eq(t.officerYears.id, world.year.id))
+      .for('update');
+    locked();
+    await new Promise<void>((resolve) => (release = resolve));
+  });
+  await isLocked;
+  const request = stage(candidate.id, 'active');
+  const wait = new Promise((resolve) => setTimeout(() => resolve('still waiting'), 500));
+  expect(await Promise.race([request.then(() => 'finished'), wait])).toBe('still waiting');
+  release();
+  await holding;
+  expect((await request).status).toBe(204);
 });
 
 test('only the division head changes a stage, and a reason is required and kept', async () => {

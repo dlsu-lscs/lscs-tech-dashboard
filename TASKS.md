@@ -30,9 +30,9 @@ The Release 1 code was built early. It still can't launch until every task here 
 
 - [ ] **Read all 16 feature specs.** *Division lead.*
   - Done when: each one is marked as fine, change, or drop.
-- [ ] **Choose the 3 active projects.** *Division lead.* Suggested: the dashboard, CheckRepublic, and Align.
+- [x] **Choose the active projects.** *Division lead.* Decided December 22: CCS Vault, CheckRepublic, Align, MLS, and Pana's second version. The limit was raised from 3 to 5 for this term, so every team has a project. ArcherBytes is paused.
   - Done when: each has one team and one lead, and the others are marked paused, live, or stopped.
-- [ ] **Decide what the other 2 teams do.** *Division lead.* Suggested: one supports live systems, and one handles reviews and training.
+- [x] **Decide what teams without a project do.** *Division lead.* Not needed this term: all 5 teams have a project.
   - Done when: both teams know their job and how long they have it.
 - [ ] **Decide what happens to unfinished projects at the end of a cycle.** *Division lead.* Suggested: they stop unless you choose them again.
   - Done when: the rule is in `SPEC.md`.
@@ -67,7 +67,7 @@ The Release 1 code was built early. It still can't launch until every task here 
 
 ### Start the habit without the app
 
-- [ ] **Put the 3 projects' deliverables in a shared sheet.** *Project leads.* About four each, with one owner and one date.
+- [ ] **Put the active projects' deliverables in a shared sheet.** *Project leads.* About four each, with one owner and one date.
   - Done when: nothing on the list is missing an owner or a date.
 
 The accountability rules start here. If nobody updates the sheet, the dashboard won't fix that, and it's better to find out before building it.
@@ -94,13 +94,13 @@ One team, six weeks. The end date doesn't move. If time runs short, cut scope.
 - [ ] **Sign-in with a DLSU account.**
   - Done when: a tech member can get in, and someone outside LSCS can't.
 - [ ] **Projects and deliverables (#5).**
-  - Done when: the shared sheet is replaced, and the 3-project limit works.
+  - Done when: the shared sheet is replaced, and the project limit works.
 - [ ] **Weekly update (#5).**
   - Done when: an owner can update a deliverable on a phone in under a minute.
 - [ ] **Accepting commitments and asking for more time (#16).**
   - Done when: nothing can be assigned without the member accepting it.
 
-### By week 4: all 3 projects use it
+### By week 4: all active projects use it
 
 - [ ] **GitHub sync (#7).**
   - Done when: linked issues and waiting reviews show up without anyone copying them.
@@ -178,7 +178,7 @@ Needs at least one full term of data. The next officers may be the ones who buil
 | Heads don't act on late work | Watch | Get their agreement first, then ping the division lead after 24 hours |
 | Core's member list is wrong or access breaks | Unknown | Two checks in Prepare |
 | GitHub or Discord approval takes too long | Unknown | Ask early. Release 1 can start without them until week 2 |
-| The dashboard takes people away from student projects | Watch | It counts as one of the 3 projects, with one team |
+| The dashboard takes people away from student projects | Watch | It isn't one of this term's 5 projects. Decide who maintains it |
 | Nobody maintains it after turnover | Watch | Name the owner role before building |
 
 ## Changing this roadmap

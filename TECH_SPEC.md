@@ -105,7 +105,7 @@ Better Auth adds its own `user`, `session`, `account`, and `verification` tables
 
 | Rule | How it's protected |
 |---|---|
-| At most 3 active projects | One transaction that locks the officer year, counts, then activates. Two leads clicking at once can't create a fourth |
+| At most 5 active projects | One transaction that locks the officer year, counts, then activates. Two people clicking at once can't go over the limit |
 | The original date never changes | A database trigger rejects the change |
 | Every date change has a reason | Required column, saved in the same transaction as the new date |
 | Nobody gets work without accepting it | Only the proposed owner can accept |
@@ -251,7 +251,7 @@ These run inside the API. A PostgreSQL lock makes sure only one copy runs at a t
 | What | How |
 |---|---|
 | Late, at risk, and follow-up rules | Vitest unit tests, including midnight in Manila, exam mode, and each reason a miss doesn't count |
-| Limits and transactions | Vitest against a real PostgreSQL database, with simultaneous requests for the 3-project and extension limits |
+| Limits and transactions | Vitest against a real PostgreSQL database, with simultaneous requests for the project and extension limits |
 | Every protected endpoint | Signed out, **the wrong person**, invalid input, and success |
 | Follow-up privacy | A test for every role that must *not* see a record |
 | Core, GitHub, and Discord | Saved made-up responses, including timeouts, bad data, and an empty member list |
@@ -295,7 +295,7 @@ Get the sign-in, permission, and follow-up code reviewed by a Senior Backend Eng
 - **First setup:** a command creates the first officer year and division head.
 
 **Different from the draft**
-- Lists have a maximum length instead of pages. The division has about 30 people and 3 active projects.
+- Lists have a maximum length instead of pages. The division has about 30 people and up to 5 active projects.
 - The API runs its TypeScript directly in Node.js, so it has no build step.
 
 **Added for the first deployment**
