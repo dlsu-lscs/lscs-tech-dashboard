@@ -1,9 +1,11 @@
 'use client';
 
-import type { DeliverableDetail, HistoryItem } from '@lscs/shared';
+import type { DeliverableDetail, HistoryItem, IssueRef } from '@lscs/shared';
 import { useQuery } from '@tanstack/react-query';
 import Link from 'next/link';
+import { Fold } from '@/components/Form';
 import { Load } from '@/components/Load';
+import { Notice } from '@/components/Notice';
 import { PageTitle, Section } from '@/components/Section';
 import { StatusBadge } from '@/components/StatusBadge';
 import { formatDay, formatInstant, plural } from '@/lib/format';
@@ -34,26 +36,31 @@ export function Deliverable({ id }: { id: string }) {
             <div className="grid min-w-0 gap-6">
               <Actions d={d} />
               <Section title="GitHub issues">
+                {d.assignedOnGithub.length > 0 && (
+                  <Notice>
+                    On GitHub, this is assigned to{' '}
+                    {d.assignedOnGithub.map((login) => `@${login}`).join(' and ')}. {d.owner?.name}{' '}
+                    still owns it here until it’s given to someone else.
+                  </Notice>
+                )}
                 {d.issues.length === 0 ? (
                   <p className="text-muted-foreground">No linked issues.</p>
                 ) : (
-                  <ul className="grid gap-1">
-                    {d.issues.map((issue) => (
-                      <li key={issue.id} className="break-words">
-                        <a
-                          href={issue.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="underline underline-offset-4"
-                        >
-                          {issue.label} {issue.title}
-                        </a>{' '}
-                        <span className="text-sm text-muted-foreground">
-                          ({issue.open ? 'open' : 'closed'})
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
+                  <>
+                    <Issues items={d.issues} />
+                    {d.status !== 'done' && (
+                      <p className="text-sm text-muted-foreground">
+                        This is marked as done when the Project Manager closes it on GitHub.
+                      </p>
+                    )}
+                  </>
+                )}
+                {d.parts.length > 0 && (
+                  <Fold
+                    title={`Smaller issues (${d.parts.filter((i) => !i.open).length} of ${d.parts.length} closed)`}
+                  >
+                    <Issues items={d.parts} />
+                  </Fold>
                 )}
               </Section>
               {d.history.length > 0 && (
@@ -66,6 +73,26 @@ export function Deliverable({ id }: { id: string }) {
         </>
       )}
     </Load>
+  );
+}
+
+function Issues({ items }: { items: IssueRef[] }) {
+  return (
+    <ul className="grid gap-1">
+      {items.map((issue) => (
+        <li key={issue.id} className="break-words">
+          <a
+            href={issue.url}
+            target="_blank"
+            rel="noreferrer"
+            className="underline underline-offset-4"
+          >
+            {issue.label} {issue.title}
+          </a>{' '}
+          <span className="text-sm text-muted-foreground">({issue.open ? 'open' : 'closed'})</span>
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -93,6 +120,16 @@ function Facts({ d }: { d: DeliverableDetail }) {
           <dd className="break-words">{value}</dd>
         </div>
       ))}
+      {d.blockedUrl && (
+        <a
+          href={d.blockedUrl}
+          target="_blank"
+          rel="noreferrer"
+          className="w-fit underline underline-offset-4"
+        >
+          See why on GitHub
+        </a>
+      )}
     </dl>
   );
 }

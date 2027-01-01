@@ -14,9 +14,11 @@ import * as followUps from './features/follow-ups/service.ts';
 import { loadActor, type Actor } from './features/people/actor.ts';
 import { attention, me, setDms } from './features/people/me.ts';
 import * as projects from './features/projects/service.ts';
-import { RULES } from './features/settings.ts';
+import { confirmRelease, setLaunch } from './features/projects/shipping.ts';
+import { teamsFor } from './features/projects/teams.ts';
 import { sprintOverview } from './features/sprints/service.ts';
 import { AppError, errorHandler, forbidden, notFound } from './http/errors.ts';
+import { noCoreCheck, type CoreCheck } from './integrations/core-check.ts';
 import { NeedsConfirmation, syncCore } from './integrations/core.ts';
 import { saveDelivery, type Github } from './integrations/github.ts';
 import { recordSync } from './jobs.ts';
@@ -29,12 +31,22 @@ export interface AppDeps {
   auth?: Auth;
   /** The verified email of whoever is making the request, taken only from their session. */
   emailOf: (req: Request) => Promise<string | null>;
+  /** Asks LSCS Core again about someone whose access hasn't been checked for a few minutes. */
+  checkWithCore?: CoreCheck;
   now?: () => Date;
 }
 
 const params = z.object({ id: z.uuid() });
 
-export function createApp({ config, db, github, auth, emailOf, now = () => new Date() }: AppDeps) {
+export function createApp({
+  config,
+  db,
+  github,
+  auth,
+  emailOf,
+  checkWithCore = noCoreCheck,
+  now = () => new Date(),
+}: AppDeps) {
   const app = express();
   app.disable('x-powered-by');
   // Traefik is the one proxy in front of this app.
@@ -98,6 +110,7 @@ export function createApp({ config, db, github, auth, emailOf, now = () => new D
       const at = now();
       const email = await emailOf(req);
       if (!email) throw new AppError(401, 'Please sign in.');
+      await checkWithCore(email, at);
       const actor = await loadActor(db, email, at);
       if (!actor) throw new AppError(403, 'This account isn’t an active member.');
       const result = await handler({ actor, req, res, now: at });
@@ -116,6 +129,7 @@ export function createApp({ config, db, github, auth, emailOf, now = () => new D
   route('put', '/me/discord-dms', ({ actor, req }) =>
     setDms(db, actor, body.discordDms.parse(req.body).enabled),
   );
+  route('get', '/teams', ({ actor, now }) => teamsFor(db, actor, now));
   route('get', '/attention', ({ actor, now }) => attention(db, actor, now));
   /** Names only, for choosing an owner or a head. */
   route('get', '/people', async ({ actor }) =>
@@ -123,7 +137,7 @@ export function createApp({ config, db, github, auth, emailOf, now = () => new D
       .select({
         id: t.people.id,
         name: t.people.fullName,
-        canBeHead: sql<boolean>`exists (select 1 from ${t.positions} p where p.person_id = ${t.people.id} and p.officer_year_id = ${actor.yearId} and p.position_code in ${RULES.headPositions}) or exists (select 1 from ${t.roleGrants} g where g.person_id = ${t.people.id} and g.officer_year_id = ${actor.yearId} and g.role = 'division_head')`,
+        canBeHead: sql<boolean>`exists (select 1 from ${t.roleGrants} g where g.person_id = ${t.people.id} and g.officer_year_id = ${actor.yearId} and g.role in ('head', 'division_head'))`,
       })
       .from(t.people)
       .where(eq(t.people.active, true))
@@ -131,7 +145,7 @@ export function createApp({ config, db, github, auth, emailOf, now = () => new D
       .limit(500),
   );
 
-  route('get', '/projects', ({ actor }) => projects.listProjects(db, actor));
+  route('get', '/projects', ({ actor, now }) => projects.listProjects(db, actor, now));
   route('post', '/projects', ({ actor, req }) =>
     projects.createProject(db, actor, body.newProject.parse(req.body)),
   );
@@ -143,6 +157,12 @@ export function createApp({ config, db, github, auth, emailOf, now = () => new D
   );
   route('put', '/projects/:id/assignment', ({ actor, req }) =>
     projects.assign(db, actor, idOf(req), body.projectAssignment.parse(req.body)),
+  );
+  route('post', '/projects/:id/releases', ({ actor, req, now }) =>
+    confirmRelease(db, actor, idOf(req), body.releaseAnswer.parse(req.body), now),
+  );
+  route('post', '/projects/:id/launch-dates', ({ actor, req, now }) =>
+    setLaunch(db, actor, idOf(req), body.launchDate.parse(req.body), now),
   );
   route('patch', '/projects/:id/stage', ({ actor, req }) =>
     projects.changeStage(db, actor, idOf(req), body.stageChange.parse(req.body)),
@@ -216,13 +236,13 @@ export function createApp({ config, db, github, auth, emailOf, now = () => new D
     admin.addMembers(db, actor, config, body.newMembers.parse(req.body)),
   );
   route('put', '/admin/people/:id/access', ({ actor, req }) =>
-    admin.setAccess(db, actor, idOf(req), body.personAccess.parse(req.body).active),
+    admin.setAccess(db, actor, config, idOf(req), body.personAccess.parse(req.body).active),
   );
   route('put', '/admin/people/:id/accounts', ({ actor, req }) =>
     admin.setAccounts(db, actor, idOf(req), body.accountLinks.parse(req.body)),
   );
   route('put', '/admin/people/:id/roles', ({ actor, req }) =>
-    admin.setRoles(db, actor, idOf(req), body.roles.parse(req.body)),
+    admin.setRoles(db, actor, config, idOf(req), body.roles.parse(req.body)),
   );
   route('post', '/admin/teams', ({ actor, req }) =>
     admin.saveTeam(db, actor, null, body.team.parse(req.body)),

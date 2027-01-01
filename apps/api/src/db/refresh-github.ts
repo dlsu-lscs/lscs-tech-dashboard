@@ -21,7 +21,8 @@ const totals = async () => {
   return { issues: issues?.n ?? 0, open: open?.n ?? 0 };
 };
 const before = await totals();
-await syncGithub(db, (since) => catchUpAsUser(db, since, token));
+const board = Number(process.env.GITHUB_SPRINT_BOARD) || null;
+await syncGithub(db, (since) => catchUpAsUser(db, since, token, fetch, board));
 const after = await totals();
 const note = (await lastSuccess(db, 'github'))?.message;
 await pool.end();
@@ -30,4 +31,6 @@ console.log(
 );
 if (note === BOARDS_NOT_READ) {
   console.log(`${note} To include them, run "gh auth refresh -s read:project", then try again.`);
+} else if (note) {
+  console.log(note);
 }

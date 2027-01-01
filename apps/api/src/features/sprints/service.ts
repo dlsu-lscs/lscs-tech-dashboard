@@ -6,9 +6,9 @@ import { notFound } from '../../http/errors.ts';
 import { BOARDS_NOT_READ } from '../../integrations/github-sprints.ts';
 import { lastSuccess } from '../../integrations/github.ts';
 import { hoursBetween, manilaDate } from '../../time.ts';
-import { examModeBetween } from '../follow-ups/service.ts';
 import type { Actor } from '../people/actor.ts';
 import { RULES } from '../settings.ts';
+import { sharedSprints } from './shared.ts';
 import { lastDay, phaseOf, ticketState } from './status.ts';
 
 const PHASES = ['current', 'no_end_date', 'ended', 'upcoming'] as const;
@@ -23,7 +23,7 @@ export async function sprintOverview(
   slug?: string,
 ): Promise<SprintOverview> {
   const today = manilaDate(now);
-  const [projects, issues, stays, accounts, lastSync, examMode] = await Promise.all([
+  const [projects, issues, stays, accounts, lastSync, shared] = await Promise.all([
     db.query.projects.findMany({
       where: slug ? eq(t.projects.slug, slug) : undefined,
       orderBy: asc(t.projects.name),
@@ -49,7 +49,7 @@ export async function sprintOverview(
       .from(t.linkedAccounts)
       .innerJoin(t.people, eq(t.people.id, t.linkedAccounts.personId)),
     lastSuccess(db, 'github'),
-    examModeBetween(db, today, today),
+    sharedSprints(db, today),
   ]);
   if (slug && projects.length === 0) throw notFound();
   const boardsRead = lastSync?.message !== BOARDS_NOT_READ;
@@ -136,12 +136,18 @@ export async function sprintOverview(
         (a.phase === 'ended' ? when(b).localeCompare(when(a)) : when(a).localeCompare(when(b))),
     );
     const last = sprints.find((s) => s.phase === 'ended');
-    const hasSprint = sprints.some((s) => s.phase !== 'ended' && inUse.has(s.id));
-    const isIdle =
-      project.stage === 'active' && sprints.length > 0 && !hasSprint && boardsRead && !examMode;
+    const current = shared?.current;
+    const isPlanned = current
+      ? inUse.has(current.id)
+      : sprints.some((s) => s.phase !== 'ended' && inUse.has(s.id));
+    const usesSprints = shared !== null || sprints.length > 0;
+    const isIdle = project.stage === 'active' && usesSprints && !isPlanned && boardsRead;
     return {
       noneRunning: isIdle
-        ? { last: last ? { title: last.title, endedOn: when(last) } : null }
+        ? {
+            missingFrom: current?.title ?? null,
+            last: last ? { title: last.title, endedOn: when(last) } : null,
+          }
         : null,
       project: { id: project.id, slug: project.slug, name: project.name, stage: project.stage },
       sprints,
@@ -150,12 +156,12 @@ export async function sprintOverview(
     };
   };
   const views = projects.map(view);
-  const used = views.filter((v) => v.sprints.length > 0);
+  const isShown = (v: (typeof views)[number]) => v.sprints.length > 0 || v.noneRunning;
+  const used = views.filter(isShown);
   return {
+    shared,
     projects: used.sort((a, b) => Number(isActive(b)) - Number(isActive(a))),
-    without: views
-      .filter((v) => v.sprints.length === 0 && (slug || isActive(v)))
-      .map((v) => v.project),
+    without: views.filter((v) => !isShown(v) && (slug || isActive(v))).map((v) => v.project),
     boardsRead,
     githubSyncedAt: lastSync?.finishedAt?.toISOString() ?? null,
     githubStale:

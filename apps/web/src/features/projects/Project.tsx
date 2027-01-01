@@ -1,8 +1,8 @@
 'use client';
 
-import { PROJECT_STAGES, type ProjectDetail } from '@lscs/shared';
+import { PROJECT_STAGES, type PersonRef, type ProjectDetail, type TeamSummary } from '@lscs/shared';
 import { useQuery } from '@tanstack/react-query';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { DeliverableList } from '@/components/DeliverableList';
 import { Fold, Form, LongField, SelectField, TextField } from '@/components/Form';
 import { Load } from '@/components/Load';
@@ -10,8 +10,9 @@ import { GithubStale } from '@/components/Notice';
 import { PageTitle, Section } from '@/components/Section';
 import { request } from '@/lib/api';
 import { formatInstant, formatWait } from '@/lib/format';
-import { projectOptions, projectsOptions } from '@/lib/queries';
+import { peopleOptions, projectOptions, projectsOptions } from '@/lib/queries';
 import { ProjectSprintsSection } from '@/features/sprints/ProjectSprintsSection';
+import { Delivery } from './Delivery';
 import { NewDeliverable } from './NewDeliverable';
 
 const STAGE_LABEL = {
@@ -22,6 +23,12 @@ const STAGE_LABEL = {
   stopped: 'Stopped',
 };
 
+const ROLES = [
+  { key: 'lead', label: 'Project Manager' },
+  { key: 'techLead', label: 'Tech Lead' },
+  { key: 'head', label: 'Head' },
+] as const;
+
 export function Project({ slug }: { slug: string }) {
   return (
     <Load query={useQuery(projectOptions(slug))} what="this project">
@@ -31,10 +38,20 @@ export function Project({ slug }: { slug: string }) {
             <PageTitle>{p.name}</PageTitle>
             {p.summary && <p className="break-words">{p.summary}</p>}
             <p className="text-sm text-muted-foreground">
-              {[STAGE_LABEL[p.stage], p.team ?? 'No team', p.lead && `led by ${p.lead.name}`]
-                .filter(Boolean)
-                .join(' · ')}
+              {STAGE_LABEL[p.stage]} · {p.team ?? 'No team'}
             </p>
+            {p.team && (
+              <dl className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
+                {ROLES.map(({ label, key }) => (
+                  <div key={key} className="flex gap-1.5">
+                    <dt className="text-muted-foreground">{label}</dt>
+                    <dd className={p[key] ? undefined : 'text-gold-text'}>
+                      {p[key]?.name ?? 'Not named'}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            )}
             <ul className="flex flex-wrap gap-x-4 gap-y-1">
               <DocLink href={p.liveUrl} missing="No live site">
                 Live site
@@ -47,13 +64,14 @@ export function Project({ slug }: { slug: string }) {
               </DocLink>
             </ul>
           </div>
+          <Delivery p={p} />
           <Section title="Deliverables">
             {p.deliverables.length > 0 ? (
               <DeliverableList items={p.deliverables} showProject={false} />
             ) : (
               <p className="text-muted-foreground">No deliverables yet.</p>
             )}
-            {p.can.propose && <NewDeliverable projectId={p.id} />}
+            {p.can.propose && <NewDeliverable project={p} />}
           </Section>
           {p.can.propose && p.stories.length > 0 && <Stories p={p} />}
           <ProjectSprintsSection slug={p.slug} />
@@ -115,7 +133,7 @@ function Stories({ p }: { p: ProjectDetail }) {
                 ))}
               </ul>
             </div>
-            <NewDeliverable projectId={p.id} story={story} />
+            <NewDeliverable project={p} story={story} />
           </li>
         ))}
       </ul>
@@ -240,28 +258,68 @@ function Manage({ p }: { p: ProjectDetail }) {
       </Fold>
       <Fold title="Choose the team">
         <Load query={useQuery(projectsOptions)} what="teams">
-          {({ teams }) => (
-            <Form
-              submit="Save team"
-              onSubmit={({ teamId }) => {
-                const lead = teams.find((team) => team.id === teamId)?.lead;
-                return request('PUT', `/projects/${p.id}/assignment`, { teamId, leadId: lead?.id });
-              }}
-            >
-              <SelectField
-                label="Team"
-                name="teamId"
-                hint="The team’s lead will lead this project."
-                required
-                options={teams.map((team) => ({
-                  value: team.id,
-                  label: `${team.name} (${team.lead?.name ?? 'no lead'})`,
-                }))}
-              />
-            </Form>
-          )}
+          {({ teams }) => <ChooseTeam p={p} teams={teams} />}
         </Load>
       </Fold>
     </Section>
+  );
+}
+
+const choices = (people: PersonRef[]) => people.map((x) => ({ value: x.id, label: x.name }));
+
+/** The people to choose from depend on the team, so the team comes first. */
+function ChooseTeam({ p, teams }: { p: ProjectDetail; teams: TeamSummary[] }) {
+  const now = teams.find((team) => team.name === p.team);
+  const [teamId, setTeamId] = useState(now?.id ?? '');
+  const team = teams.find((x) => x.id === teamId);
+  const heads = useQuery(peopleOptions);
+  const isCurrent = team?.id === now?.id;
+  return (
+    <Form
+      submit="Save team"
+      onSubmit={(values) => request('PUT', `/projects/${p.id}/assignment`, values)}
+    >
+      <SelectField
+        label="Team"
+        name="teamId"
+        required
+        defaultValue={teamId}
+        onChange={(event) => setTeamId(event.target.value)}
+        options={teams.map((x) => ({ value: x.id, label: x.name }))}
+      />
+      {team && (
+        // Starts again for each team, so nobody from the last one stays chosen.
+        <div key={team.id} className="grid gap-3">
+          <SelectField
+            label="Project Manager"
+            hint="Plans each sprint, checks finished stories, and acts first when work is late."
+            name="leadId"
+            required
+            defaultValue={(isCurrent && p.lead?.id) || team.lead?.id}
+            options={choices(team.members)}
+          />
+          <SelectField
+            label="Tech Lead"
+            hint="Acts first when a review or blocker is stuck. This can be the same person."
+            name="techLeadId"
+            required
+            defaultValue={isCurrent ? p.techLead?.id : undefined}
+            options={choices(team.members)}
+          />
+          <Load query={heads} what="the member list">
+            {(people) => (
+              <SelectField
+                label="Head"
+                hint="The VP or Deputy VP who steps in if the team can’t settle it."
+                name="headId"
+                required
+                defaultValue={isCurrent ? p.head?.id : undefined}
+                options={choices(people.filter((x) => x.canBeHead))}
+              />
+            )}
+          </Load>
+        </div>
+      )}
+    </Form>
   );
 }

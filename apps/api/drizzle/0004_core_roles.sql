@@ -1,0 +1,1 @@
+ALTER TYPE "public"."grant_role" ADD VALUE 'head' BEFORE 'admin';

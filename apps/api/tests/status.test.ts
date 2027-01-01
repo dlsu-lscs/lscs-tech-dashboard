@@ -9,6 +9,7 @@ const base: Facts = {
   progress: 'on_track',
   blockedReason: null,
   lastUpdateAt: null,
+  lastActivityAt: null,
 };
 const status = (today: string, changes: Partial<Facts> = {}) =>
   statusOf({ ...base, ...changes }, today);
@@ -44,4 +45,7 @@ test('a missing weekly update turns into "at risk" on Saturday', () => {
   expect(status('2027-01-30', { lastUpdateAt: new Date('2027-01-25T00:30:00+08:00') })).toBe(
     'on_track',
   );
+  // Work on a pull request is as good as writing an update.
+  const lastActivityAt = new Date('2027-01-26T12:00:00+08:00');
+  expect(status('2027-01-30', { lastUpdateAt, lastActivityAt })).toBe('on_track');
 });

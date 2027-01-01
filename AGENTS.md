@@ -47,8 +47,8 @@ Shows LSCS leaders who owns each project deliverable, when it's due, and what is
 - Changes to a deliverable go through `change()` in `features/deliverables/service.ts`, which locks it first.
 
 - Never score, rank or compare individual people. Measures are by project and team only.
-- Never store contact numbers or student IDs. LSCS Core's member `id` is the student ID, so match people by email instead.
+- Never store contact numbers or student IDs. Match people by email, not by any ID from LSCS Core.
 - Follow-up records (feature 16) are visible only to the member, their lead and head, and the division head. Never use them in analytics, AI insights or reports.
-- People and positions come from LSCS Core when it's connected. Until then, the division head and admins add them in the Admin page, and only the division head can add heads or change a head's or admin's access. Code and pull requests stay in GitHub, and GitHub access is read-only.
+- LSCS Core decides who can use the dashboard and their roles (`division_head`, `head`, `admin`) when it's connected. Each permission check reads those roles, never position codes. Until then, the division head and admins add them in the Admin page, and only the division head can add heads or change a head's or admin's access. Code and pull requests stay in GitHub, and GitHub access is read-only.
 - Core, GitHub and Discord can each be turned off with `INTEGRATIONS`. Their settings are only required when they're on. Discord is off for now, so no pings are prepared.
 - A deliverable's original date can't be changed. Late means from the day after the due date, in Manila time.
