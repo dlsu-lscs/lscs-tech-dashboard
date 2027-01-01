@@ -40,8 +40,9 @@ export async function createSession(db: Db, email: string, secret: string) {
 const SAMPLE: Record<string, string> = {
   'boss@dlsu.edu.ph': 'division head',
   'head@dlsu.edu.ph': 'head who decides on late work',
-  'lead@dlsu.edu.ph': 'leads Study Hub',
-  'lead2@dlsu.edu.ph': 'leads Form Checker',
+  'lead@dlsu.edu.ph': 'Project Manager of Study Hub',
+  'tech@dlsu.edu.ph': 'Tech Lead of Study Hub',
+  'lead2@dlsu.edu.ph': 'runs Form Checker',
   'ana@dlsu.edu.ph': 'member with late work',
   'ben@dlsu.edu.ph': 'member who is blocked',
   'cara@dlsu.edu.ph': 'not involved in Study Hub',

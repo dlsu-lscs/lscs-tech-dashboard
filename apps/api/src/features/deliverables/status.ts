@@ -9,6 +9,8 @@ export interface Facts {
   progress: 'on_track' | 'at_risk' | 'ready' | 'done';
   blockedReason: string | null;
   lastUpdateAt: Date | null;
+  /** The last sign of work on GitHub, which counts as an update. */
+  lastActivityAt: Date | null;
 }
 
 /** The single most serious thing to say about a deliverable. */
@@ -39,8 +41,10 @@ export function missedUpdate(d: Facts, today: string): boolean {
 
 export const updatedThisWeek = (d: Facts, today: string) => lastSignOfLife(d) >= weekStart(today);
 
-/** Accepting the work counts as the first update. */
+/** Accepting the work counts as the first update, and so does work on its pull requests. */
 function lastSignOfLife(d: Facts): string {
-  const times = [d.acceptedAt, d.lastUpdateAt].flatMap((at) => (at ? [manilaDate(at)] : []));
+  const times = [d.acceptedAt, d.lastUpdateAt, d.lastActivityAt].flatMap((at) =>
+    at ? [manilaDate(at)] : [],
+  );
   return times.sort().at(-1) ?? '';
 }

@@ -82,12 +82,12 @@ const ORDER = ['not_ready', 'late', 'blocked', 'at_risk', 'ready', 'due_soon'];
 /** What needs a decision, limited to what this person leads or is the head of. */
 export async function attention(db: Db, actor: Actor, now: Date): Promise<DeliverableSummary[]> {
   const today = manilaDate(now);
-  const leads = [...actor.leadsProjects];
+  const projects = [...actor.leadsProjects, ...actor.headsProjects];
   const mine = actor.isDivisionHead
     ? undefined
     : or(
         eq(t.deliverables.headId, actor.id),
-        ...leads.map((id) => eq(t.deliverables.projectId, id)),
+        ...projects.map((id) => eq(t.deliverables.projectId, id)),
       );
   const rows = await findDeliverables(
     db,

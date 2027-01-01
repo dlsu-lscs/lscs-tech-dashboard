@@ -36,7 +36,13 @@ export const projectNotes = z.object({
   docsUrl: optionalUrl,
   handoffUrl: optionalUrl,
 });
-export const projectAssignment = z.object({ teamId: id, leadId: id });
+/** The lead is the Project Manager. The same person can also be the Tech Lead. */
+export const projectAssignment = z.object({
+  teamId: id,
+  leadId: id,
+  techLeadId: id,
+  headId: id,
+});
 export const stageChange = z.object({ stage: z.enum(PROJECT_STAGES), reason: text(500) });
 
 const issueIds = z.array(z.number().int().positive()).max(50);
@@ -189,9 +195,16 @@ export interface IssueRef {
 }
 export interface DeliverableDetail extends DeliverableSummary {
   declineNote: string | null;
+  /** Empty when the blocker came from GitHub, where it has to be cleared. */
   openBlockerId: string | null;
+  /** The issue on GitHub with the "blocked" label. */
+  blockedUrl: string | null;
   extensionsLeft: number;
   issues: IssueRef[];
+  /** Sub-issues of the linked stories. */
+  parts: IssueRef[];
+  /** Who has the story on GitHub, when that isn't the owner. Nothing changes here by itself. */
+  assignedOnGithub: string[];
   history: HistoryItem[];
   can: {
     accept: boolean;
@@ -207,6 +220,8 @@ export interface DeliverableDetail extends DeliverableSummary {
 export interface NewStory {
   title: string;
   issues: IssueRef[];
+  /** Whoever has it on GitHub, if we know them, to suggest as its owner. */
+  ownerId: string | null;
 }
 /** `no_end_date` can't be judged, because nothing says when its issues were due. */
 export type SprintPhase = 'current' | 'no_end_date' | 'ended' | 'upcoming';
@@ -262,7 +277,11 @@ export interface ProjectSummary {
   summary: string;
   stage: Stage;
   team: string | null;
+  /** The Project Manager. */
   lead: PersonRef | null;
+  techLead: PersonRef | null;
+  /** The VP or Deputy VP for this project. */
+  head: PersonRef | null;
   liveUrl: string | null;
   next: { title: string; dueOn: string } | null;
   newStories: number;
@@ -345,6 +364,7 @@ export interface AdminPerson extends PersonRef {
   active: boolean;
   githubLogin: string | null;
   discordUserId: string | null;
+  head: boolean;
   divisionHead: boolean;
   admin: boolean;
 }

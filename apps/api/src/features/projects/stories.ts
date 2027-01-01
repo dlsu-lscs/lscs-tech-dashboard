@@ -31,6 +31,7 @@ export async function newStories(db: Db, projectId?: string): Promise<Map<string
       title: t.issues.title,
       url: t.issues.url,
       open: t.issues.open,
+      assigneeLogins: t.issues.assigneeLogins,
       repo: t.repos.fullName,
       projectId: t.repos.projectId,
     })
@@ -44,7 +45,10 @@ export async function newStories(db: Db, projectId?: string): Promise<Map<string
       ),
     )
     .orderBy(asc(t.repos.fullName), asc(t.issues.number));
-  const byProject = new Map<string, (IssueRef & { projectId: string })[]>();
+  const accounts = await db.query.linkedAccounts.findMany();
+  const personOf = new Map(accounts.map((a) => [a.githubLogin?.toLowerCase(), a.personId]));
+  type Found = IssueRef & { projectId: string; assigneeLogins: string[] };
+  const byProject = new Map<string, Found[]>();
   for (const { repo, number, ...issue } of rows) {
     const label = `${repo.split('/')[1]}#${number}`;
     byProject.set(issue.projectId, [
@@ -57,6 +61,11 @@ export async function newStories(db: Db, projectId?: string): Promise<Map<string
       id,
       groupStories(issues).map((story) => ({
         title: story.title,
+        ownerId:
+          story.issues
+            .flatMap((i) => i.assigneeLogins)
+            .map((login) => personOf.get(login.toLowerCase()))
+            .find(Boolean) ?? null,
         issues: story.issues.map(({ id, label, title, url, open }) => ({
           id,
           label,
