@@ -1,27 +1,35 @@
 import type { ProjectDetail, ProjectSummary, Projects, Stage, TeamSummary } from '@lscs/shared';
-import { and, asc, count, desc, eq, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, inArray, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import type { Database, Db } from '../../db/client.ts';
 import * as t from '../../db/schema.ts';
 import { conflict, forbidden, notFound } from '../../http/errors.ts';
 import { daysBetween, hoursBetween, manilaDate } from '../../time.ts';
 import { findDeliverables, toSummary } from '../deliverables/queries.ts';
+import { requireHead } from '../deliverables/service.ts';
 import type { Actor } from '../people/actor.ts';
 import { RULES } from '../settings.ts';
 import { newStories } from './stories.ts';
 
+type Person = { id: string; name: string } | null;
 type ProjectRow = typeof t.projects.$inferSelect & {
   teamName: string | null;
-  leadId: string | null;
-  leadName: string | null;
+  lead: Person;
+  techLead: Person;
+  head: Person;
 };
+const lead = alias(t.people, 'lead');
+const techLead = alias(t.people, 'tech_lead');
+const head = alias(t.people, 'head');
 
 async function loadProjects(db: Db, yearId: string | null, slug?: string): Promise<ProjectRow[]> {
   const rows = await db
     .select({
       project: t.projects,
       teamName: t.teams.name,
-      leadId: t.people.id,
-      leadName: t.people.fullName,
+      lead: { id: lead.id, name: lead.fullName },
+      techLead: { id: techLead.id, name: techLead.fullName },
+      head: { id: head.id, name: head.fullName },
     })
     .from(t.projects)
     .leftJoin(
@@ -32,7 +40,9 @@ async function loadProjects(db: Db, yearId: string | null, slug?: string): Promi
       ),
     )
     .leftJoin(t.teams, eq(t.teams.id, t.projectAssignments.teamId))
-    .leftJoin(t.people, eq(t.people.id, t.projectAssignments.leadId))
+    .leftJoin(lead, eq(lead.id, t.projectAssignments.leadId))
+    .leftJoin(techLead, eq(techLead.id, t.projectAssignments.techLeadId))
+    .leftJoin(head, eq(head.id, t.projectAssignments.headId))
     .where(slug ? eq(t.projects.slug, slug) : undefined)
     .orderBy(asc(t.projects.name));
   return rows.map(({ project, ...rest }) => ({ ...project, ...rest }));
@@ -50,15 +60,17 @@ const summarize = (
   summary: p.summary,
   stage: p.stage,
   team: p.teamName,
-  lead: p.leadId ? { id: p.leadId, name: p.leadName ?? '' } : null,
+  lead: p.lead,
+  techLead: p.techLead,
+  head: p.head,
   liveUrl: p.liveUrl,
   next,
 });
 
-export async function listProjects(db: Db, actor: Actor): Promise<Projects> {
+export async function listProjects(db: Db, actor: Actor, now: Date): Promise<Projects> {
   const [rows, stories, next, teams] = await Promise.all([
     loadProjects(db, actor.yearId),
-    newStories(db),
+    newStories(db, manilaDate(now)),
     db
       .selectDistinctOn([t.deliverables.projectId], {
         projectId: t.deliverables.projectId,
@@ -145,7 +157,7 @@ export async function projectDetail(
   if (!project) throw notFound();
   const today = manilaDate(now);
   const [stories, deliverables, reviews, syncedAt] = await Promise.all([
-    newStories(db, project.id).then((found) => found.get(project.id) ?? []),
+    newStories(db, today, project.id).then((found) => found.get(project.id) ?? []),
     findDeliverables(db, actor.yearId, eq(t.deliverables.projectId, project.id)),
     db
       .select({
@@ -172,7 +184,7 @@ export async function projectDetail(
     lastGithubSync(db),
   ]);
   const next = deliverables.find((d) => d.acceptance === 'accepted' && d.progress !== 'done');
-  const leads = actor.leadsProjects.has(project.id);
+  const runs = actor.leadsProjects.has(project.id) || actor.headsProjects.has(project.id);
   return {
     ...summarize(
       project,
@@ -197,8 +209,8 @@ export async function projectDetail(
     githubSyncedAt: syncedAt?.toISOString() ?? null,
     githubStale: !syncedAt || hoursBetween(syncedAt, now) > RULES.githubStaleHours,
     can: {
-      edit: leads || actor.isDivisionHead,
-      propose: project.stage === 'active' && (leads || actor.isHead || actor.isDivisionHead),
+      edit: runs || actor.isDivisionHead,
+      propose: project.stage === 'active' && (runs || actor.isHead || actor.isDivisionHead),
       changeStage: actor.isDivisionHead,
     },
   };
@@ -226,7 +238,8 @@ export async function saveNotes(
   input: Partial<typeof t.projects.$inferInsert>,
   now: Date,
 ) {
-  if (!actor.isDivisionHead && !actor.leadsProjects.has(id)) throw forbidden();
+  const runs = actor.leadsProjects.has(id) || actor.headsProjects.has(id);
+  if (!actor.isDivisionHead && !runs) throw forbidden();
   const saved = await db
     .update(t.projects)
     .set({ ...input, notesUpdatedAt: now })
@@ -239,7 +252,7 @@ export async function assign(
   db: Database,
   actor: Actor,
   projectId: string,
-  input: { teamId: string; leadId: string },
+  input: { teamId: string; leadId: string; techLeadId: string; headId: string },
 ) {
   if (!actor.isDivisionHead) throw forbidden();
   const yearId = actor.yearId;
@@ -253,18 +266,22 @@ export async function assign(
       .for('update');
     const project = await tx.query.projects.findFirst({ where: eq(t.projects.id, projectId) });
     if (!project) throw notFound();
-    const [member] = await tx
+    const wanted = [...new Set([input.leadId, input.techLeadId])];
+    const members = await tx
       .select({ id: t.teamMembers.personId })
       .from(t.teamMembers)
       .innerJoin(t.teams, eq(t.teams.id, t.teamMembers.teamId))
       .where(
         and(
           eq(t.teamMembers.teamId, input.teamId),
-          eq(t.teamMembers.personId, input.leadId),
+          inArray(t.teamMembers.personId, wanted),
           eq(t.teams.officerYearId, yearId),
         ),
       );
-    if (!member) throw conflict('The lead has to be on that team.');
+    if (members.length !== wanted.length) {
+      throw conflict('The Project Manager and Tech Lead have to be on that team.');
+    }
+    await requireHead(tx, input.headId, yearId);
     if (project.stage === 'active') await requireFreeTeam(tx, yearId, input.teamId, projectId);
     await tx
       .insert(t.projectAssignments)
@@ -319,7 +336,7 @@ export async function changeStage(
           eq(t.projectAssignments.officerYearId, yearId),
         ),
       });
-      if (!assignment) throw conflict('Give this project a team and a lead first.');
+      if (!assignment) throw conflict('Give this project a team and name who runs it first.');
       await requireFreeTeam(tx, yearId, assignment.teamId, projectId);
       const [active] = await tx
         .select({ n: count() })

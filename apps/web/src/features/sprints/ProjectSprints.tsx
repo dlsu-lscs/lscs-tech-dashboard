@@ -15,10 +15,12 @@ export function ProjectSprints({ data: { sprints, unplanned, noneRunning } }: { 
     <div className="grid gap-3">
       {noneRunning && (
         <Notice>
-          No sprint is running with issues in it.
+          {noneRunning.missingFrom
+            ? `Nothing from this project is in ${noneRunning.missingFrom}, the sprint every team shares.`
+            : 'No sprint is running with issues in it.'}
           {noneRunning.last &&
             ` The last one, ${noneRunning.last.title}, ended ${formatDay(noneRunning.last.endedOn)}.`}{' '}
-          Plan the next one on GitHub.
+          Plan it on GitHub.
         </Notice>
       )}
       {[...running, ...(last ? [last] : [])].map((sprint) => (

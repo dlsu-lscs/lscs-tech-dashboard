@@ -1,0 +1,1 @@
+ALTER TABLE "sprints" ADD COLUMN "shared" boolean DEFAULT false NOT NULL;

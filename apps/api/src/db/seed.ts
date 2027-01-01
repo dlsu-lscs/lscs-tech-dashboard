@@ -38,6 +38,7 @@ const PEOPLE = {
   lead: 'Lane Cruz',
   lead2: 'Logan Tan',
   lead3: 'Lee Garcia',
+  tech: 'Taylor Ong',
   ana: 'Ari Mendoza',
   ben: 'Bo Lim',
   cara: 'Charlie Ramos',
@@ -57,12 +58,13 @@ for (const [key, fullName] of Object.entries(PEOPLE) as [Key, string][]) {
     personId: person.id,
     officerYearId: year.id,
     positionCode: key === 'head' ? 'VP' : key === 'boss' ? 'EVP' : 'MEM',
-    committeeCode: 'RND',
-    committeeName: 'Research and Development',
+    committeeCode: key === 'boss' ? 'CORE' : 'SI',
+    committeeName: key === 'boss' ? 'Technology' : 'Systems and Infrastructure',
   });
 }
 await db.insert(t.roleGrants).values([
   { personId: ids.boss, officerYearId: year.id, role: 'division_head' },
+  { personId: ids.head, officerYearId: year.id, role: 'head' },
   { personId: ids.admin, officerYearId: year.id, role: 'admin' },
 ]);
 
@@ -80,7 +82,7 @@ const team = async (name: string, leadId: string, members: string[], currentWork
   return row.id;
 };
 const teams = [
-  await team('Team 1', ids.lead, [ids.ana, ids.ben]),
+  await team('Team 1', ids.lead, [ids.tech, ids.ana, ids.ben]),
   await team('Team 2', ids.lead2, [ids.cara]),
   await team('Team 3', ids.lead3, [], 'Supports live systems'),
 ];
@@ -89,7 +91,7 @@ const project = async (
   name: string,
   stage: 'active' | 'paused' | 'live',
   summary: string,
-  assigned?: [teamId: string | undefined, leadId: string],
+  assigned?: [teamId: string | undefined, leadId: string, techLeadId: string],
 ) => {
   const row = one(await db.insert(t.projects).values({ slug, name, stage, summary }).returning());
   if (assigned?.[0]) {
@@ -98,6 +100,8 @@ const project = async (
       officerYearId: year.id,
       teamId: assigned[0],
       leadId: assigned[1],
+      techLeadId: assigned[2],
+      headId: ids.head,
     });
   }
   return row.id;
@@ -107,14 +111,14 @@ const study = await project(
   'Study Hub',
   'active',
   'Study resources by course (made-up sample)',
-  [teams[0], ids.lead],
+  [teams[0], ids.lead, ids.tech],
 );
 const checker = await project(
   'form-checker',
   'Form Checker',
   'active',
   'Checks documents before they’re submitted (made-up sample)',
-  [teams[1], ids.lead2],
+  [teams[1], ids.lead2, ids.lead2],
 );
 await project('campus-map', 'Campus Map', 'paused', 'Paused until next term (made-up sample)');
 await project('club-site', 'Club Site', 'live', 'A finished sample project');

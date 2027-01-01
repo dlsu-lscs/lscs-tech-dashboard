@@ -33,7 +33,10 @@ export const acceptance = pgEnum('acceptance', ['pending', 'accepted', 'declined
 export const progress = pgEnum('progress', ['on_track', 'at_risk', 'ready', 'done']);
 export const dateChangeKind = pgEnum('date_change_kind', ['extension', 'emergency', 'decision']);
 export const decisionKind = pgEnum('decision_kind', ['help', 'cut_scope', 'move_date', 'reassign']);
-export const grantRole = pgEnum('grant_role', ['division_head', 'admin']);
+/** Dashboard roles. While LSCS Core is connected, they come from Core. */
+export const grantRole = pgEnum('grant_role', ['division_head', 'head', 'admin']);
+export const GRANT_ROLES = grantRole.enumValues;
+export type GrantRole = (typeof GRANT_ROLES)[number];
 export const followUpStatus = pgEnum('follow_up_status', ['open', 'done', 'skipped', 'dismissed']);
 export const followUpOutcome = pgEnum('follow_up_outcome', [
   'stuck',
@@ -195,9 +198,14 @@ export const projectAssignments = pgTable(
     teamId: uuid()
       .notNull()
       .references(() => teams.id),
+    /** The Project Manager. */
     leadId: uuid()
       .notNull()
       .references(() => people.id),
+    /** Empty only for projects assigned before these two were named. */
+    techLeadId: uuid().references(() => people.id),
+    /** The VP or Deputy VP who steps in when the team can't settle something. */
+    headId: uuid().references(() => people.id),
   },
   (t) => [primaryKey({ columns: [t.projectId, t.officerYearId] })],
 );
@@ -238,6 +246,8 @@ export const deliverables = pgTable(
     progress: progress().notNull().default('on_track'),
     readyAt: instant(),
     doneAt: instant(),
+    /** When its story was last seen closed on GitHub, so each closing is only acted on once. */
+    githubClosedAt: instant(),
     createdById: uuid()
       .notNull()
       .references(() => people.id),
@@ -290,9 +300,10 @@ export const blockers = pgTable(
       .notNull()
       .references(() => deliverables.id),
     reason: text().notNull(),
-    openedById: uuid()
-      .notNull()
-      .references(() => people.id),
+    /** Empty when it came from GitHub's "blocked" label. */
+    openedById: uuid().references(() => people.id),
+    /** The issue with the label. It's cleared on GitHub, by taking the label off. */
+    issueUrl: text(),
     openedAt: createdAt(),
     clearedAt: instant(),
   },
@@ -310,9 +321,8 @@ export const updates = pgTable(
     deliverableId: uuid()
       .notNull()
       .references(() => deliverables.id),
-    authorId: uuid()
-      .notNull()
-      .references(() => people.id),
+    /** Empty when it came from GitHub and we don't know who did it. */
+    authorId: uuid().references(() => people.id),
     progress: progress().notNull(),
     note: text().notNull().default(''),
     createdAt: createdAt(),
@@ -408,9 +418,18 @@ export const issues = pgTable(
     closedAt: instant(),
     /** Closed as not planned or a duplicate, so it was never finished. */
     dropped: boolean().notNull().default(false),
+    /** What closed it. Empty while it's open, or until GitHub has been asked. */
+    closedVia: text({ enum: ['person', 'pull_request', 'board'] }),
+    closedByLogin: text(),
+    labels: text()
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    /** The story it's a sub-issue of. It can be in another repo, or one we don't follow. */
+    parentId: bigint({ mode: 'number' }),
     updatedAt: instant().notNull(),
   },
-  (t) => [unique().on(t.repoId, t.number), index().on(t.deliverableId)],
+  (t) => [unique().on(t.repoId, t.number), index().on(t.deliverableId), index().on(t.parentId)],
 );
 
 /** Read from GitHub, and never edited here. */
@@ -427,6 +446,8 @@ export const sprints = pgTable('sprints', {
   /** The first end date we saw, so moving the end doesn't hide what was missed. */
   firstEndsOn: day(),
   closedAt: instant(),
+  /** On the board that every team plans with. */
+  shared: boolean().notNull().default(false),
 });
 
 /** Kept after an issue leaves, because GitHub forgets which sprints an issue used to be in. */
@@ -468,8 +489,12 @@ export const pullRequests = pgTable(
       .array()
       .notNull()
       .default(sql`'{}'::integer[]`),
+    /** The branch it merges into. Empty for pull requests read before this was kept. */
+    baseBranch: text(),
     readyAt: instant().notNull(),
     firstReviewAt: instant(),
+    lastReviewAt: instant(),
+    mergedAt: instant(),
     updatedAt: instant().notNull(),
   },
   (t) => [unique().on(t.repoId, t.number), index().on(t.state)],

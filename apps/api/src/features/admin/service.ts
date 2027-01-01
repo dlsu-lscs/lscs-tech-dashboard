@@ -1,5 +1,5 @@
 import type { AdminPerson, Integration } from '@lscs/shared';
-import { and, asc, count, desc, eq, gte } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gte, inArray } from 'drizzle-orm';
 import type { Config } from '../../config.ts';
 import type { Database, Db } from '../../db/client.ts';
 import * as t from '../../db/schema.ts';
@@ -7,7 +7,6 @@ import { AppError, conflict, forbidden, notFound } from '../../http/errors.ts';
 import { lastSuccess } from '../../integrations/github.ts';
 import { manilaDate } from '../../time.ts';
 import type { Actor } from '../people/actor.ts';
-import { RULES } from '../settings.ts';
 
 const requireManager = (actor: Actor) => {
   if (!actor.isAdmin && !actor.isDivisionHead) throw forbidden();
@@ -40,6 +39,7 @@ export async function listPeople(db: Db, actor: Actor): Promise<AdminPerson[]> {
     committee: position?.committeeName ?? null,
     githubLogin: account?.githubLogin ?? null,
     discordUserId: account?.discordUserId ?? null,
+    head: grants.some((g) => g.personId === person.id && g.role === 'head'),
     divisionHead: grants.some((g) => g.personId === person.id && g.role === 'division_head'),
     admin: grants.some((g) => g.personId === person.id && g.role === 'admin'),
   }));
@@ -47,16 +47,16 @@ export async function listPeople(db: Db, actor: Actor): Promise<AdminPerson[]> {
 
 /** Heads and anyone with a dashboard role. Only the division head changes their access. */
 async function isProtected(db: Db, personId: string, yearId: string) {
-  const [position, grant] = await Promise.all([
-    db.query.positions.findFirst({
-      where: and(eq(t.positions.personId, personId), eq(t.positions.officerYearId, yearId)),
-    }),
-    db.query.roleGrants.findFirst({
-      where: and(eq(t.roleGrants.personId, personId), eq(t.roleGrants.officerYearId, yearId)),
-    }),
-  ]);
-  return RULES.headPositions.includes(position?.positionCode ?? '') || grant !== undefined;
+  const grant = await db.query.roleGrants.findFirst({
+    where: and(eq(t.roleGrants.personId, personId), eq(t.roleGrants.officerYearId, yearId)),
+  });
+  return grant !== undefined;
 }
+const FROM_CORE =
+  'Access and roles come from LSCS Core while it’s connected, so change them there.';
+const requireCoreOff = (config: Config) => {
+  if (config.INTEGRATIONS.includes('core')) throw conflict(FROM_CORE);
+};
 const PROTECTED = 'Only the division head can change the access of a head, admin or division head.';
 
 interface NewMember {
@@ -77,13 +77,11 @@ export async function addMembers(
 ) {
   requireManager(actor);
   const yearId = requireYear(actor);
-  if (config.INTEGRATIONS.includes('core')) {
-    throw conflict('People come from LSCS Core while it’s connected, so add them there.');
-  }
+  requireCoreOff(config);
   // Otherwise an admin could make themselves, or anyone, a head.
   if (input.head && !actor.isDivisionHead) throw forbidden();
   const position = {
-    positionCode: input.head ? (RULES.headPositions[0] ?? 'VP') : 'MEM',
+    positionCode: input.head ? 'VP' : 'MEM',
     committeeCode: 'TECH',
     committeeName: 'Technology Division',
   };
@@ -110,6 +108,18 @@ export async function addMembers(
             target: [t.positions.personId, t.positions.officerYearId],
             set: position,
           });
+        const head = { personId: person.id, officerYearId: yearId, role: 'head' as const };
+        if (input.head) await tx.insert(t.roleGrants).values(head).onConflictDoNothing();
+        else
+          await tx
+            .delete(t.roleGrants)
+            .where(
+              and(
+                eq(t.roleGrants.personId, person.id),
+                eq(t.roleGrants.officerYearId, yearId),
+                eq(t.roleGrants.role, 'head'),
+              ),
+            );
       }
       if (m.githubLogin) {
         const githubLogin = m.githubLogin.toLowerCase();
@@ -125,8 +135,15 @@ export async function addMembers(
 }
 
 /** Takes effect on their next click, because every request checks that they're active. */
-export async function setAccess(db: Db, actor: Actor, personId: string, active: boolean) {
+export async function setAccess(
+  db: Db,
+  actor: Actor,
+  config: Config,
+  personId: string,
+  active: boolean,
+) {
   requireManager(actor);
+  requireCoreOff(config);
   const yearId = requireYear(actor);
   if (personId === actor.id) throw conflict('You can’t change your own access.');
   if (!(await db.query.people.findFirst({ where: eq(t.people.id, personId) }))) throw notFound();
@@ -173,10 +190,12 @@ const rethrowDuplicate = (message: string) => (error: unknown) => {
 export async function setRoles(
   db: Database,
   actor: Actor,
+  config: Config,
   personId: string,
   input: { divisionHead: boolean; admin: boolean },
 ) {
   if (!actor.isDivisionHead) throw forbidden();
+  requireCoreOff(config);
   if (personId === actor.id && !input.divisionHead) {
     throw conflict('Someone else has to remove your division head role.');
   }
@@ -186,7 +205,11 @@ export async function setRoles(
     await tx
       .delete(t.roleGrants)
       .where(
-        and(eq(t.roleGrants.personId, personId), eq(t.roleGrants.officerYearId, officerYearId)),
+        and(
+          eq(t.roleGrants.personId, personId),
+          eq(t.roleGrants.officerYearId, officerYearId),
+          inArray(t.roleGrants.role, ['division_head', 'admin']),
+        ),
       );
     const values = [
       ...(input.divisionHead ? [{ personId, officerYearId, role: 'division_head' as const }] : []),
@@ -311,7 +334,8 @@ export async function integrations(db: Db, actor: Actor, config: Config): Promis
       where: eq(t.syncRuns.source, source),
       orderBy: desc(t.syncRuns.startedAt),
     });
-    return latest?.ok === false ? latest.message : null;
+    // One that worked can still have a note, such as what it couldn't read.
+    return latest?.message || null;
   };
   const syncs = await Promise.all(
     (['core', 'github'] as const).map(async (name) => ({

@@ -114,7 +114,7 @@ function forDeliverable(
       ...base,
       key: `ready:${d.id}:${d.readyAt?.toISOString()}`,
       to: checker,
-      text: `**${d.title}** is ready to check. Confirm it works and is live: ${link}`,
+      text: `**${d.title}** is ready to check. Confirm that it works: ${link}`,
     });
     return pings;
   }
