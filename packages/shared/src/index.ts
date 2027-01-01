@@ -190,6 +190,8 @@ export interface DeliverableSummary {
   status: Status;
   blockedReason: string | null;
   needsDecision: boolean;
+  /** Whose turn it is to decide. */
+  decidesNext: PersonRef[];
 }
 export interface HistoryItem {
   at: string;
@@ -437,6 +439,8 @@ export interface Me {
 }
 export interface FollowUp {
   id: string;
+  /** `emergency` is a check-in about workload. It never counts as a miss. */
+  kind: 'missed' | 'emergency';
   step: 1 | 2 | 3;
   person: PersonRef;
   handler: PersonRef;

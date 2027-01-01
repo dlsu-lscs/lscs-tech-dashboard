@@ -2,7 +2,7 @@ import type { FollowUp, followUpAction } from '@lscs/shared';
 import { and, count, desc, eq, gte, inArray, lt, lte, ne, or, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import type { z } from 'zod';
-import type { Database, Db } from '../../db/client.ts';
+import type { Database, Db, Transaction } from '../../db/client.ts';
 import * as t from '../../db/schema.ts';
 import { conflict, forbidden, notFound } from '../../http/errors.ts';
 import { addDays, formatDate, manilaDate } from '../../time.ts';
@@ -18,7 +18,6 @@ const inManila = (column: unknown) => sql`(${column} at time zone 'Asia/Manila')
 /** Opens the next step for every due date that passed in silence. Safe to run at any time. */
 export async function openFollowUps(db: Database, yearId: string, now: Date): Promise<number> {
   const today = manilaDate(now);
-  if (await examModeBetween(db, today, today)) return 0;
   const late = (
     await findDeliverables(
       db,
@@ -40,7 +39,6 @@ export async function openFollowUps(db: Database, yearId: string, now: Date): Pr
 async function wasSilent(db: Db, row: DeliverableRow, ownerId: string, dueOn: string) {
   const from = addDays(dueOn, -RULES.dueSoonDays);
   if (row.acceptedAt && manilaDate(row.acceptedAt) >= from) return false;
-  if (await examModeBetween(db, from, dueOn)) return false;
 
   const updates = await db
     .select({
@@ -115,6 +113,7 @@ async function open(
         and(
           eq(t.followUps.personId, personId),
           eq(t.followUps.termId, term.id),
+          eq(t.followUps.kind, 'missed'),
           ne(t.followUps.status, 'dismissed'),
         ),
       );
@@ -145,6 +144,56 @@ async function open(
   });
 }
 
+/**
+ * Needing emergency time again in the same term may mean someone has too much to do, so their lead
+ * asks. It isn't a miss, doesn't count toward the steps, and says nothing about the emergency.
+ */
+export async function openWorkloadCheckIn(
+  tx: Transaction,
+  row: DeliverableRow,
+  { personId, termId, dueOn }: { personId: string; termId: string; dueOn: string },
+  now: Date,
+) {
+  const [used] = await tx
+    .select({ n: count() })
+    .from(t.dateChanges)
+    .where(
+      and(
+        eq(t.dateChanges.personId, personId),
+        eq(t.dateChanges.termId, termId),
+        eq(t.dateChanges.kind, 'emergency'),
+      ),
+    );
+  if ((used?.n ?? 0) < RULES.emergenciesBeforeCheckIn) return;
+  // One conversation at a time is enough.
+  const waiting = await tx.query.followUps.findFirst({
+    where: and(
+      eq(t.followUps.personId, personId),
+      eq(t.followUps.kind, 'emergency'),
+      eq(t.followUps.status, 'open'),
+    ),
+  });
+  if (waiting) return;
+  const handlerId = [row.leadId, row.headId, ...row.divisionHeads.map((d) => d.id)].find(
+    (id) => id && id !== personId,
+  );
+  if (!handlerId) return;
+  await tx
+    .insert(t.followUps)
+    .values({
+      deliverableId: row.id,
+      dueOn,
+      personId,
+      termId,
+      kind: 'emergency',
+      step: 1,
+      handlerId,
+      openedAt: now,
+    })
+    .onConflictDoNothing();
+}
+
+/** Exam mode only quiets pings. Work that's due during exams is still due. */
 export async function examModeBetween(db: Db, from: string, to: string) {
   return db.query.examModes.findFirst({
     where: and(lte(t.examModes.startsOn, to), gte(t.examModes.endsOn, from)),
@@ -184,6 +233,7 @@ export async function listFollowUps(db: Db, actor: Actor): Promise<FollowUp[]> {
     .limit(200);
   return rows.map(({ followUp: f, ...r }) => ({
     id: f.id,
+    kind: f.kind,
     step: f.step as FollowUp['step'],
     person: { id: f.personId, name: r.personName },
     handler: { id: f.handlerId, name: r.handlerName },
@@ -199,7 +249,9 @@ export async function listFollowUps(db: Db, actor: Actor): Promise<FollowUp[]> {
     canHandle: f.status === 'open' && canHandle(actor, f),
     draft:
       f.status === 'open' && canHandle(actor, f)
-        ? draft(f.step, r.personName, r.title, f.dueOn)
+        ? f.kind === 'emergency'
+          ? workloadDraft(r.personName)
+          : draft(f.step, r.personName, r.title, f.dueOn)
         : null,
   }));
 }
@@ -215,6 +267,9 @@ function draft(step: number, name: string, title: string, dueOn: string): string
   }
   return `${start} This is the third time this term, so I’m giving this work to someone else. Let’s set a time to talk about your role.`;
 }
+
+const workloadDraft = (name: string) =>
+  `Hi ${name.split(' ')[0]}, you’ve needed extra time for an emergency more than once this term. You don’t need to tell me what happened. I only want to check that your work here still fits. Should we make it smaller, or hand something over for now?`;
 
 async function findVisible(db: Db, actor: Actor, id: string) {
   const [found] = await db

@@ -58,7 +58,7 @@ export function Actions({ d }: { d: DeliverableDetail }) {
           <Form submit="Mark as blocked" onSubmit={({ reason }) => send('blockers', { reason })}>
             <LongField
               label="What’s in the way?"
-              hint={`${d.head.name} will be told.`}
+              hint="The Tech Lead is asked to help first."
               name="reason"
               required
               maxLength={500}
@@ -188,7 +188,8 @@ function MoreTime({ d, dueOn }: { d: DeliverableDetail; dueOn: string }) {
         </label>
         {emergency ? (
           <p className="text-sm text-muted-foreground">
-            You don’t need to explain, and nothing about it is saved.
+            You don’t need to explain. If you need this more than once in a term, your Project
+            Manager checks in privately about your workload. It isn’t a penalty.
           </p>
         ) : (
           <TextField label="Reason" name="reason" required maxLength={500} />

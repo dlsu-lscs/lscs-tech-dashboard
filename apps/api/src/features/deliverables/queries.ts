@@ -1,14 +1,17 @@
-import type { DeliverableSummary, Status } from '@lscs/shared';
+import type { DeliverableSummary, PersonRef, Status } from '@lscs/shared';
 import { and, asc, eq, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import type { Db } from '../../db/client.ts';
 import * as t from '../../db/schema.ts';
-import { manilaDate } from '../../time.ts';
+import { daysBetween, manilaDate } from '../../time.ts';
 import type { Actor } from '../people/actor.ts';
+import { whoActs, type Step } from '../projects/ladder.ts';
 import { statusOf } from './status.ts';
 
 const owner = alias(t.people, 'owner');
 const head = alias(t.people, 'head');
+const lead = alias(t.people, 'lead');
+const techLead = alias(t.people, 'tech_lead');
 const d = t.deliverables;
 const latest = (value: SQL) => sql`(${value})`.mapWith(d.createdAt);
 
@@ -34,7 +37,12 @@ export function findDeliverables(db: Db, yearId: string | null, where?: SQL) {
       headId: d.headId,
       headName: head.fullName,
       leadId: t.projectAssignments.leadId,
+      leadName: lead.fullName,
       techLeadId: t.projectAssignments.techLeadId,
+      techLeadName: techLead.fullName,
+      divisionHeads: sql<
+        PersonRef[]
+      >`(select coalesce(json_agg(json_build_object('id', p.id, 'name', p.full_name) order by p.full_name), '[]') from ${t.roleGrants} g join ${t.people} p on p.id = g.person_id where g.officer_year_id = ${yearId} and g.role = 'division_head' and p.active)`,
       projectHeadId: t.projectAssignments.headId,
       teamId: t.projectAssignments.teamId,
       acceptance: d.acceptance,
@@ -73,6 +81,8 @@ export function findDeliverables(db: Db, yearId: string | null, where?: SQL) {
         sql`${t.projectAssignments.officerYearId} = ${yearId}`,
       ),
     )
+    .leftJoin(lead, eq(lead.id, t.projectAssignments.leadId))
+    .leftJoin(techLead, eq(techLead.id, t.projectAssignments.techLeadId))
     .leftJoin(
       t.blockers,
       and(eq(t.blockers.deliverableId, d.id), sql`${t.blockers.clearedAt} is null`),
@@ -98,6 +108,34 @@ export const needsDecision = (row: DeliverableRow, today: string) =>
   statusOf(row, today) === 'late' &&
   !(row.decidedAt && row.dueOn && manilaDate(row.decidedAt) > row.dueOn);
 
+/** Nobody decides about their own late work, except the division head. */
+export const canDecide = (row: DeliverableRow, actor: Actor) =>
+  actor.isDivisionHead || (row.ownerId !== actor.id && manages(row, actor));
+
+const person = (id: string | null, name: string | null): PersonRef | null =>
+  id && name ? { id, name } : null;
+
+/** Whose turn it is to act on a deliverable that's late, blocked, or ready to check. */
+export function nextToAct(
+  row: DeliverableRow,
+  problem: 'late' | 'blocked' | 'ready',
+  today: string,
+): Step | null {
+  const manager = person(row.leadId, row.leadName);
+  const ladder = {
+    first: problem === 'blocked' ? (person(row.techLeadId, row.techLeadName) ?? manager) : manager,
+    head: person(row.headId, row.headName),
+    divisionHeads: row.divisionHeads,
+  };
+  const since = {
+    // Late starts the day after the due date.
+    late: row.dueOn && daysBetween(row.dueOn, today) - 1,
+    blocked: row.blockedAt && daysBetween(manilaDate(row.blockedAt), today),
+    ready: row.readyAt && daysBetween(manilaDate(row.readyAt), today),
+  }[problem];
+  return whoActs(ladder, since || 0, row.ownerId);
+}
+
 export function toSummary(row: DeliverableRow, actor: Actor, today: string): DeliverableSummary {
   const involved = isInvolved(row, actor);
   const actual = statusOf(row, today);
@@ -116,5 +154,7 @@ export function toSummary(row: DeliverableRow, actor: Actor, today: string): Del
     status,
     blockedReason: involved ? row.blockedReason : null,
     needsDecision: involved && needsDecision(row, today),
+    decidesNext:
+      involved && needsDecision(row, today) ? (nextToAct(row, 'late', today)?.people ?? []) : [],
   };
 }

@@ -21,7 +21,7 @@ const EMPTY = { title: '', ownerId: '', headId: '', dueOn: '' };
 const PROBLEM: Record<Name, string> = {
   title: 'Say what will be finished.',
   ownerId: 'Choose one owner.',
-  headId: 'Choose the head who decides if it slips.',
+  headId: 'Choose the head who steps in if the team can’t settle it.',
   dueOn: 'Choose a due date.',
 };
 

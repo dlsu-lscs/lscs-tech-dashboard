@@ -402,6 +402,10 @@ export const followUps = pgTable(
     termId: uuid()
       .notNull()
       .references(() => terms.id),
+    /** A missed date, or needing emergency time again. Only missed dates count toward the steps. */
+    kind: text({ enum: ['missed', 'emergency'] })
+      .notNull()
+      .default('missed'),
     step: integer().notNull(),
     handlerId: uuid()
       .notNull()
@@ -415,7 +419,7 @@ export const followUps = pgTable(
     handledAt: instant(),
   },
   (t) => [
-    unique('one_follow_up_per_miss').on(t.deliverableId, t.dueOn),
+    unique('one_follow_up_per_miss').on(t.deliverableId, t.dueOn, t.kind),
     index().on(t.personId, t.termId),
     index().on(t.handlerId, t.status),
     check('follow_up_step', sql`${t.step} between 1 and 3`),

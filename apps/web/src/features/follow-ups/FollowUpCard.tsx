@@ -26,18 +26,24 @@ const OUTCOME: Record<Outcome, string> = {
 };
 
 export function FollowUpCard({ followUp: f }: { followUp: FollowUp }) {
+  const isMiss = f.kind === 'missed';
+  const title = isMiss ? STEP[f.step] : 'Check in about their workload';
   const act = (body: unknown) => request('PATCH', `/follow-ups/${f.id}`, body);
   return (
     <li className="grid gap-3 rounded-lg border bg-card p-4">
       <div>
         <h3 className="font-medium">
-          {f.mine ? STEP[f.step].replace('their', 'your') : `${f.person.name}: ${STEP[f.step]}`}
+          {f.mine ? title.replace('their', 'your') : `${f.person.name}: ${title}`}
         </h3>
         <p className="text-sm break-words text-muted-foreground">
           <Link href={`/deliverables/${f.deliverable.id}`} className="underline underline-offset-4">
             {f.deliverable.title}
           </Link>{' '}
-          ({f.deliverable.project}) was due {formatDay(f.dueOn)}. {STATUS[f.status]}
+          ({f.deliverable.project}){' '}
+          {isMiss
+            ? `was due ${formatDay(f.dueOn)}.`
+            : 'needed emergency time, and it wasn’t the first this term. This isn’t a miss.'}{' '}
+          {STATUS[f.status]}
           {f.status === 'open' && `, with ${f.handler.name}`}.
         </p>
       </div>
@@ -68,15 +74,17 @@ export function FollowUpCard({ followUp: f }: { followUp: FollowUp }) {
               maxLength={1000}
               defaultValue={f.memberResponse ?? ''}
             />
-            <label className="flex items-center gap-2 py-1">
-              <input
-                type="checkbox"
-                name="disputed"
-                defaultChecked={f.disputed}
-                className="size-4 accent-primary"
-              />
-              I don’t think this should count
-            </label>
+            {isMiss && (
+              <label className="flex items-center gap-2 py-1">
+                <input
+                  type="checkbox"
+                  name="disputed"
+                  defaultChecked={f.disputed}
+                  className="size-4 accent-primary"
+                />
+                I don’t think this should count
+              </label>
+            )}
           </Form>
         </Fold>
       )}
@@ -103,7 +111,7 @@ export function FollowUpCard({ followUp: f }: { followUp: FollowUp }) {
               />
             </Form>
           </Fold>
-          <Fold title="Skip it, or decide it doesn’t count">
+          <Fold title={isMiss ? 'Skip it, or decide it doesn’t count' : 'Skip it'}>
             <Form
               submit="Save"
               variant="outline"
@@ -113,10 +121,14 @@ export function FollowUpCard({ followUp: f }: { followUp: FollowUp }) {
                 label="Choose one"
                 name="action"
                 required
-                options={[
-                  { value: 'skip', label: 'Skip this step. The miss still counts' },
-                  { value: 'dismiss', label: 'It wasn’t really a miss, so don’t count it' },
-                ]}
+                options={
+                  isMiss
+                    ? [
+                        { value: 'skip', label: 'Skip this step. The miss still counts' },
+                        { value: 'dismiss', label: 'It wasn’t really a miss, so don’t count it' },
+                      ]
+                    : [{ value: 'skip', label: 'We don’t need to talk about it' }]
+                }
               />
               <LongField
                 label="Reason"

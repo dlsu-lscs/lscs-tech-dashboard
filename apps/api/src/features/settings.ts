@@ -6,6 +6,8 @@ export const RULES = {
   extensionsPerTerm: 2,
   extensionMaxDays: 7,
   emergencyMaxDays: 14,
+  /** From this many in a term, someone checks in privately about their workload. */
+  emergenciesBeforeCheckIn: 2,
   reviewHours: 48,
   followUpDays: 3,
   /** A problem goes to the team's own lead first, then to their head, then the division head. */

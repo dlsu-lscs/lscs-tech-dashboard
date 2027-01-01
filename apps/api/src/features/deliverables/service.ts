@@ -8,7 +8,9 @@ import { conflict, forbidden, notFound } from '../../http/errors.ts';
 import { addDays, formatDate, manilaDate } from '../../time.ts';
 import { currentTerm, type Actor } from '../people/actor.ts';
 import { RULES } from '../settings.ts';
+import { openWorkloadCheckIn } from '../follow-ups/service.ts';
 import {
+  canDecide,
   findDeliverables,
   isInvolved,
   manages,
@@ -245,12 +247,12 @@ export const extend = (
     const { dueOn } = requireOpen(row);
     if (input.dueOn === dueOn) return; // Sent twice.
     if (manilaDate(now) > dueOn) {
-      throw conflict('The due date has passed, so your head decides what happens next.');
+      throw conflict('The due date has passed, so your Project Manager decides what happens next.');
     }
     if (input.dueOn < dueOn) throw conflict('Choose a date after the current one.');
     const days = input.kind === 'extension' ? RULES.extensionMaxDays : RULES.emergencyMaxDays;
     if (input.dueOn > addDays(dueOn, days)) {
-      throw conflict(`You can add up to ${days} days. For more, ask your head.`);
+      throw conflict(`You can add up to ${days} days. For more, ask your Project Manager.`);
     }
 
     // Locks this person, so two requests at once can't both use the last extension.
@@ -260,7 +262,9 @@ export const extend = (
       .where(eq(t.people.id, actor.id))
       .for('update');
     if (input.kind === 'extension' && (await extensionsLeft(tx, actor.id, now)) === 0) {
-      throw conflict('You have no extensions left this term. Ask your head to move the date.');
+      throw conflict(
+        'You have no extensions left this term. Ask your Project Manager to move the date.',
+      );
     }
     const term = await currentTerm(tx, now);
     await tx.insert(t.dateChanges).values({
@@ -275,6 +279,9 @@ export const extend = (
       createdAt: now,
     });
     await save(tx, id, { dueOn: input.dueOn });
+    if (input.kind === 'emergency' && term) {
+      await openWorkloadCheckIn(tx, row, { personId: actor.id, termId: term.id, dueOn }, now);
+    }
   });
 
 export const block = (db: Database, actor: Actor, id: string, reason: string, now: Date) =>
@@ -311,7 +318,7 @@ export const decide = (
   now: Date,
 ) =>
   change(db, actor, id, async (tx, row) => {
-    if (!actor.isDivisionHead && row.headId !== actor.id) throw forbidden();
+    if (!canDecide(row, actor)) throw forbidden();
     const { dueOn, ownerId } = requireOpen(row);
     await tx.insert(t.decisions).values({
       deliverableId: id,
@@ -456,7 +463,7 @@ export async function detail(
       accept: isOwner && row.acceptance === 'pending' && row.dueOn !== null && !isDone,
       update: isOwner && open,
       block: involved && open,
-      decide: open && (actor.isDivisionHead || row.headId === actor.id),
+      decide: open && canDecide(row, actor),
       complete: open && manager && !isOwner,
       offer: manager && row.acceptance !== 'accepted' && !isDone,
       linkIssues: isOwner || manager,

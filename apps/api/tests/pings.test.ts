@@ -57,30 +57,71 @@ test('nothing is found or sent at night, and it waits for morning', async () => 
   await sendPings(db, discord, '999', at('01-19', '21:00'));
   expect(sent).toHaveLength(0);
   await run(at('01-20', '08:00'));
-  // The owner and head hear about yesterday's date, and by now the division head does too.
-  expect(sent.map((s) => s.where).sort()).toEqual(['#111', '@1001', '@1004']);
+  // The owner hears about it, and so does whoever decides first.
+  expect(sent.map((s) => s.mention ?? s.where).sort()).toEqual(['1002', '@1001']);
 });
 
-test('late work goes to the owner and head, then the division head if nobody decides', async () => {
+test('late work goes to the Project Manager, then the head, then the division head', async () => {
   const { id } = await deliverable(world, { dueOn: '2027-01-18' });
   await run(at('01-19'));
-  expect(sent).toHaveLength(2);
+  expect(sent).toMatchObject([
+    { where: '@1001', text: expect.stringContaining('lead Test decides what’s next') },
+    { where: '#111', mention: '1002' },
+  ]);
   await run(at('01-20'));
-  expect(sent.at(-1)).toMatchObject({
-    where: '@1004',
-    text: expect.stringContaining('Nobody has decided'),
-  });
+  expect(sent).toHaveLength(2);
+  await run(at('01-21'));
+  expect(sent.slice(2)).toMatchObject([
+    { mention: '1003', text: expect.stringContaining('nobody has decided') },
+  ]);
+  await run(at('01-22'));
+  expect(sent).toHaveLength(3);
+  await run(at('01-23', '08:00'));
+  expect(sent.slice(3)).toMatchObject([
+    { where: '@1004', text: expect.stringContaining('nobody has decided') },
+  ]);
 
   await db.insert(t.decisions).values({
     deliverableId: id,
     kind: 'help',
     note: 'x',
-    decidedById: world.ids.head,
+    decidedById: world.ids.lead,
     createdAt: at('01-19'),
   });
   await db.delete(t.notifications);
   await find(at('01-20'));
-  expect(await keys()).toEqual(['late', 'late']);
+  expect(await keys()).toEqual(['late']); // only the owner, since it's decided
+});
+
+test('blocked work goes to the Tech Lead first, and a check to the Project Manager', async () => {
+  await db.update(t.projectAssignments).set({ techLeadId: world.ids.ben });
+  const blocked = await deliverable(world, { dueOn: '2027-02-12' });
+  await db.insert(t.blockers).values({
+    deliverableId: blocked.id,
+    reason: 'x',
+    openedById: world.ids.ana,
+    openedAt: at('01-18'),
+  });
+  await deliverable(world, { dueOn: '2027-02-12', progress: 'ready', readyAt: at('01-18') });
+  const pinged = async (day: string) => {
+    await find(at(day));
+    const rows = await db.query.notifications.findMany();
+    await db.delete(t.notifications);
+    return rows.map((n) => [n.dedupeKey.split(':')[0], n.recipientId]).sort();
+  };
+  const { ben, lead, head, boss } = world.ids;
+  expect(await pinged('01-19')).toEqual([
+    ['blocked', ben],
+    ['ready', lead],
+  ]);
+  expect(await pinged('01-20')).toEqual([
+    ['blocked', head],
+    ['ready', head],
+  ]);
+  expect(await pinged('01-22')).toEqual([
+    ['blocked', boss],
+    ['ready', boss],
+  ]);
 });
 
 test('pings for one person are combined, and only that person can be mentioned', async () => {
@@ -96,11 +137,11 @@ test('pings for one person are combined, and only that person can be mentioned',
   expect(toLead[0]?.text).toContain('@everyone look');
 });
 
-test('someone without Discord is covered by their head', async () => {
+test('someone without Discord is covered by their Project Manager', async () => {
   await deliverable(world, { dueOn: '2027-01-21', ownerId: world.ids.ben });
   await run(at('01-18'));
   expect(sent).toMatchObject([
-    { where: '#111', mention: '1003', text: expect.stringContaining('For ben Test') },
+    { where: '#111', mention: '1002', text: expect.stringContaining('For ben Test') },
   ]);
 });
 
@@ -148,7 +189,39 @@ test('the Saturday summary goes out once, even when all is well', async () => {
   expect(sent).toHaveLength(0);
   await run(at('01-23', '09:00'));
   await run(at('01-23', '15:00'));
-  expect(sent).toMatchObject([{ where: '#999', text: expect.stringContaining('Nothing is late') }]);
+  expect(sent).toMatchObject([{ where: '#999', text: expect.stringContaining('**CCS Vault**') }]);
+});
+
+test('the summary goes team by team, and says when one has nothing stuck', async () => {
+  const [align] = await db
+    .insert(t.projects)
+    .values({ slug: 'align', name: 'Align', stage: 'active', liveUrl: 'https://align.test' })
+    .returning();
+  if (!align) throw new Error('no project');
+  await db.insert(t.projectAssignments).values({
+    projectId: align.id,
+    officerYearId: world.year.id,
+    teamId: world.team2.id,
+    leadId: world.ids.lead2,
+  });
+  await deliverable(world, { dueOn: '2027-01-20', title: 'Sign in' });
+  await deliverable(world, { dueOn: '2027-01-28', title: 'Search', acceptedAt: at('01-20') });
+  await deliverable(world, { dueOn: '2027-03-28', title: 'Far away', acceptedAt: at('01-20') });
+  await run(at('01-23', '09:00'));
+  const text = sent.find((s) => s.where === '#999')?.text;
+  expect(text).toBe(
+    [
+      '**Tech division summary, Sat, Jan 23**',
+      '**Align** (Team 2)\n- Nothing is stuck.',
+      [
+        '**CCS Vault** (Team 1)',
+        '- Late: Sign in (ana Test, due Wed, Jan 20)',
+        '- Due soon: Search (ana Test, due Thu, Jan 28)',
+        '- No launch date yet',
+      ].join('\n'),
+      'https://dash.test',
+    ].join('\n\n'),
+  );
 });
 
 test('exam mode pauses everything', async () => {
