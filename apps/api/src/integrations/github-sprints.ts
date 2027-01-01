@@ -25,6 +25,11 @@ const BOARD_FIELDS = `
       }
     }
   }`;
+/** How an issue was last closed: by a person, a pull request, or a project board. */
+const CLOSING = `
+  timelineItems(last: 1, itemTypes: [CLOSED_EVENT]) {
+    nodes { ... on ClosedEvent { actor { __typename login } closer { __typename } } }
+  }`;
 const query = (withBoards: boolean) => `
   query($owner: String!, $repo: String!, $after: String) {
     repository(owner: $owner, name: $repo) {
@@ -33,12 +38,40 @@ const query = (withBoards: boolean) => `
         nodes {
           fullDatabaseId closedAt stateReason updatedAt
           assignees(first: 10) { nodes { login } }
+          labels(first: 50) { nodes { name } }
+          parent { fullDatabaseId }
+          ${CLOSING}
           milestone { number title dueOn closedAt url }
           ${withBoards ? BOARD_FIELDS : ''}
         }
       }
     }
   }`;
+
+const closing = z.object({
+  closedAt: z.coerce.date().nullable(),
+  timelineItems: z.object({
+    nodes: z.array(
+      z.object({
+        actor: z.object({ __typename: z.string(), login: z.string() }).nullable(),
+        closer: z.object({ __typename: z.string() }).nullable(),
+      }),
+    ),
+  }),
+});
+/** A board that closes an issue when its card is moved isn't a person checking the work. */
+function closedBy({ closedAt, timelineItems }: z.output<typeof closing>) {
+  const event = timelineItems.nodes[0];
+  if (!closedAt) return { closedVia: null, closedByLogin: null };
+  const closer = event?.closer?.__typename;
+  const closedVia =
+    closer === 'PullRequest' || closer === 'Commit'
+      ? ('pull_request' as const)
+      : closer || (event?.actor && event.actor.__typename !== 'User')
+        ? ('board' as const)
+        : ('person' as const);
+  return { closedVia, closedByLogin: event?.actor?.login ?? null };
+}
 
 const iteration = z.object({
   iterationId: z.string(),
@@ -47,12 +80,13 @@ const iteration = z.object({
   duration: z.number().int().positive(),
   field: z.object({ id: z.string() }),
 });
-const issue = z.object({
+const issue = closing.extend({
   fullDatabaseId: z.coerce.number().int(),
-  closedAt: z.coerce.date().nullable(),
   stateReason: z.string().nullable(),
   updatedAt: z.coerce.date(),
   assignees: z.object({ nodes: z.array(z.object({ login: z.string() })) }),
+  labels: z.object({ nodes: z.array(z.object({ name: z.string() })) }).nullable(),
+  parent: z.object({ fullDatabaseId: z.coerce.number().int() }).nullable(),
   milestone: z
     .object({
       number: z.number(),
@@ -162,6 +196,9 @@ async function save(
           assigneeLogins: i.assignees.nodes.map((a) => a.login),
           closedAt: i.closedAt,
           dropped: i.stateReason === 'NOT_PLANNED' || i.stateReason === 'DUPLICATE',
+          labels: i.labels?.nodes.map((l) => l.name) ?? [],
+          parentId: i.parent?.fullDatabaseId ?? null,
+          ...closedBy(i),
         })
         .where(and(eq(t.issues.id, i.fullDatabaseId), lte(t.issues.updatedAt, i.updatedAt)));
       for (const sprint of sprintsOf(i, repo)) {
@@ -212,6 +249,30 @@ async function save(
         .where(and(eq(t.sprintIssues.sprintId, sprintId), eq(t.sprintIssues.issueId, issueId)));
     }
   });
+}
+
+const oneClosing = z.object({ repository: z.object({ issue: closing }) });
+
+/** Saves how one issue was closed, if it's still the same closing we know about. */
+export async function readClosing(
+  db: Database,
+  octokit: Octokit,
+  at: { owner: string; repo: string; number: number },
+  issueId: number,
+) {
+  const found = oneClosing.parse(
+    await octokit.graphql(
+      `query($owner: String!, $repo: String!, $number: Int!) {
+        repository(owner: $owner, name: $repo) { issue(number: $number) { closedAt ${CLOSING} } }
+      }`,
+      at,
+    ),
+  ).repository.issue;
+  if (!found.closedAt) return; // Opened again since. Its event is on the way.
+  await db
+    .update(t.issues)
+    .set(closedBy(found))
+    .where(and(eq(t.issues.id, issueId), eq(t.issues.closedAt, found.closedAt)));
 }
 
 /** Copies which sprints a repo's issues are in. Returns whether project boards could be read. */

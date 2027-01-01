@@ -11,7 +11,7 @@ import {
   processDeliveries,
 } from '../src/integrations/github.ts';
 import type { Fetch } from '../src/integrations/http.ts';
-import { at, call, close, config, db, reset, type World } from './world.ts';
+import { at, call, close, config, db, deliverable, reset, type World } from './world.ts';
 
 let world: World;
 beforeEach(async () => {
@@ -178,6 +178,7 @@ const pr = (over = {}) => ({
   body: 'Closes #7',
   created_at: '2027-01-18T00:00:00Z',
   updated_at: '2027-01-18T00:00:00Z',
+  base: { ref: 'dev' },
   user: { login: 'ana-gh', type: 'User' },
   requested_reviewers: [{ login: 'lead-gh' }],
   ...over,
@@ -211,7 +212,7 @@ test('events are only accepted with GitHub’s signature', async () => {
   expect(await db.query.webhookDeliveries.findMany()).toHaveLength(0);
   expect((await hook('pull_request', payload)).status).toBe(202);
   expect(await db.query.pullRequests.findMany()).toMatchObject([
-    { closesIssues: [7], state: 'open' },
+    { closesIssues: [7], state: 'open', baseBranch: 'dev', mergedAt: null },
   ]);
 });
 
@@ -273,6 +274,76 @@ test('events from other repos, or with unexpected data, are ignored safely', asy
     { error: null },
     { error: 'Unexpected data from GitHub' },
   ]);
+});
+
+test('a closed issue is asked about once, and asked again only if it’s closed again', async () => {
+  await link();
+  const work = await deliverable(world);
+  const event = (action: string, over = {}) =>
+    hook('issues', {
+      action,
+      repository: REPO,
+      issue: {
+        id: 10,
+        number: 7,
+        title: '[STORY] Sign in',
+        html_url: 'https://github.com/x',
+        state: 'open',
+        labels: [{ name: 'blocked' }, 'backend'],
+        updated_at: '2027-01-18T00:00:00Z',
+        ...over,
+      },
+    });
+  await event('opened');
+  await db.update(t.issues).set({ deliverableId: work.id });
+  let asked = 0;
+  const github = createGithub(config, async (input) => {
+    const url = String(input instanceof Request ? input.url : input);
+    const answer = url.endsWith('/installation')
+      ? { id: 5 }
+      : url.endsWith('/access_tokens')
+        ? { token: 't', expires_at: '2099-01-01T00:00:00Z', permissions: {} }
+        : {
+            data: {
+              repository: {
+                issue: {
+                  closedAt: (await db.query.issues.findFirst())?.closedAt,
+                  timelineItems: {
+                    nodes: [{ actor: { __typename: 'User', login: 'lead-gh' }, closer: null }],
+                  },
+                },
+              },
+            },
+          };
+    if (url.endsWith('/graphql')) asked += 1;
+    return new Response(JSON.stringify(answer), {
+      headers: { 'content-type': 'application/json' },
+    });
+  });
+  const issue = () => db.query.issues.findFirst();
+  const read = () => github.readClosings(db, at('01-18', '11:00'));
+  await read();
+  expect(asked).toBe(0);
+
+  const first = { state: 'closed', closed_at: '2027-01-18T02:00:00Z' };
+  await event('closed', { ...first, updated_at: '2027-01-18T02:00:00Z' });
+  expect(await issue()).toMatchObject({ closedVia: null, labels: ['blocked', 'backend'] });
+  await read();
+  await read();
+  expect(asked).toBe(1);
+  // Something else about it changes, and it's still the same closing.
+  await event('labeled', { ...first, labels: [], updated_at: '2027-01-18T02:10:00Z' });
+  expect(await issue()).toMatchObject({
+    closedVia: 'person',
+    closedByLogin: 'lead-gh',
+    labels: [],
+  });
+  await event('closed', {
+    state: 'closed',
+    closed_at: '2027-01-18T02:30:00Z',
+    updated_at: '2027-01-18T02:30:00Z',
+  });
+  expect(await issue()).toMatchObject({ closedVia: null, closedByLogin: null });
 });
 
 const NO_SPRINTS = {

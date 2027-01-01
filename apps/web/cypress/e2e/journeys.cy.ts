@@ -107,7 +107,7 @@ it('takes work from an offer to done', () => {
   signIn('lead');
   cy.visit('/');
   cy.contains('a', 'Students can save resources').click();
-  cy.contains('button', 'It works and is live').click();
+  cy.contains('button', 'It works').click();
   cy.contains('span', 'Done').should('be.visible');
 });
 

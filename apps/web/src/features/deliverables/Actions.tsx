@@ -53,7 +53,7 @@ export function Actions({ d }: { d: DeliverableDetail }) {
       {can.update && d.dueOn && !isWaitingForCheck && d.status !== 'late' && (
         <MoreTime d={d} dueOn={d.dueOn} />
       )}
-      {can.block && !d.openBlockerId && !isWaitingForCheck && (
+      {can.block && !d.blockedReason && !isWaitingForCheck && (
         <Fold title="Mark as blocked">
           <Form submit="Mark as blocked" onSubmit={({ reason }) => send('blockers', { reason })}>
             <LongField
@@ -205,9 +205,10 @@ function Complete({ d }: { d: DeliverableDetail }) {
     <Fold title={ready ? 'Check this work' : 'Mark as done'} open={ready}>
       <div className="grid gap-4">
         <p>
-          Mark it as done only if it works and is live. A merged pull request alone isn’t enough.
+          Mark it as done only if you’ve checked that it works. A merged pull request alone isn’t
+          enough.
         </p>
-        <Form submit="It works and is live" onSubmit={() => send({ done: true })} />
+        <Form submit="It works" onSubmit={() => send({ done: true })} />
         {ready && (
           <Form
             submit="Send it back"

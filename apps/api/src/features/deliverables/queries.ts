@@ -1,5 +1,5 @@
 import type { DeliverableSummary, Status } from '@lscs/shared';
-import { and, asc, eq, sql, type SQL } from 'drizzle-orm';
+import { and, asc, eq, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import type { Db } from '../../db/client.ts';
 import * as t from '../../db/schema.ts';
@@ -11,6 +11,13 @@ const owner = alias(t.people, 'owner');
 const head = alias(t.people, 'head');
 const d = t.deliverables;
 const latest = (value: SQL) => sql`(${value})`.mapWith(d.createdAt);
+
+/** Pull requests that name one of a deliverable's stories, or a sub-issue of one. Not bots'. */
+export const isPullFor = (deliverableId: SQLWrapper | string) =>
+  sql`not ${t.pullRequests.bot} and exists (
+    select 1 from ${t.issues} i left join ${t.issues} s on s.id = i.parent_id
+    where i.repo_id = ${t.pullRequests.repoId} and i.number = any(${t.pullRequests.closesIssues})
+      and ${deliverableId} in (i.deliverable_id, s.deliverable_id))`;
 
 /** Deliverables with everything needed to work out their status. */
 export function findDeliverables(db: Db, yearId: string | null, where?: SQL) {
@@ -40,9 +47,15 @@ export function findDeliverables(db: Db, yearId: string | null, where?: SQL) {
       doneAt: d.doneAt,
       blockerId: t.blockers.id,
       blockedReason: t.blockers.reason,
+      /** Set when it came from a label on GitHub. */
+      blockedUrl: t.blockers.issueUrl,
       blockedAt: t.blockers.openedAt,
       lastUpdateAt: latest(
         sql`select max(u.created_at) from ${t.updates} u where u.deliverable_id = ${d.id}`,
+      ),
+      /** When a pull request for it was last opened, reviewed or merged. */
+      lastActivityAt: latest(
+        sql`select max(greatest(${t.pullRequests.readyAt}, ${t.pullRequests.lastReviewAt}, ${t.pullRequests.mergedAt})) from ${t.pullRequests} where ${isPullFor(d.id)}`,
       ),
       decidedAt: latest(
         sql`select max(x.created_at) from ${t.decisions} x where x.deliverable_id = ${d.id}`,

@@ -195,9 +195,16 @@ export interface IssueRef {
 }
 export interface DeliverableDetail extends DeliverableSummary {
   declineNote: string | null;
+  /** Empty when the blocker came from GitHub, where it has to be cleared. */
   openBlockerId: string | null;
+  /** The issue on GitHub with the "blocked" label. */
+  blockedUrl: string | null;
   extensionsLeft: number;
   issues: IssueRef[];
+  /** Sub-issues of the linked stories. */
+  parts: IssueRef[];
+  /** Who has the story on GitHub, when that isn't the owner. Nothing changes here by itself. */
+  assignedOnGithub: string[];
   history: HistoryItem[];
   can: {
     accept: boolean;
@@ -213,6 +220,8 @@ export interface DeliverableDetail extends DeliverableSummary {
 export interface NewStory {
   title: string;
   issues: IssueRef[];
+  /** Whoever has it on GitHub, if we know them, to suggest as its owner. */
+  ownerId: string | null;
 }
 /** `no_end_date` can't be judged, because nothing says when its issues were due. */
 export type SprintPhase = 'current' | 'no_end_date' | 'ended' | 'upcoming';

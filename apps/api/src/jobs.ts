@@ -3,6 +3,7 @@ import type pg from 'pg';
 import type { Config } from './config.ts';
 import type { Database } from './db/client.ts';
 import * as t from './db/schema.ts';
+import { applyGithub } from './features/deliverables/github.ts';
 import { deleteOldFollowUps, openFollowUps } from './features/follow-ups/service.ts';
 import { currentYear } from './features/people/actor.ts';
 import { findPings } from './features/pings/find.ts';
@@ -99,7 +100,11 @@ export function startJobs(services: Services) {
         const now = new Date();
         const today = manilaDate(now);
         const hour = `${today}T${manilaHour(now)}`;
-        if (on('github')) await attempt('github events', () => processDeliveries(db, now));
+        if (on('github')) {
+          await attempt('github events', () => processDeliveries(db, now));
+          await attempt('github closings', () => github.readClosings(db, now));
+          await attempt('github stories', () => applyGithub(db, now));
+        }
         if (dayDone !== today && manilaHour(now) >= 4) {
           dayDone = today;
           await attempt('cleanup', async () => {
@@ -119,10 +124,12 @@ export function startJobs(services: Services) {
             await attempt('core sync', () =>
               recordSync(db, 'core', () => syncCore(db, config, now)),
             );
-          if (on('github'))
+          if (on('github')) {
             await attempt('github sync', () =>
               syncGithub(db, (since) => github.catchUp(db, since)),
             );
+            await attempt('github stories', () => applyGithub(db, now));
+          }
           await hourly(db, config, now);
         }
         if (on('discord'))

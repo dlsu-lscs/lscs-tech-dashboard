@@ -1,11 +1,11 @@
-import { and, asc, desc, eq, isNull, lt, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, isNotNull, isNull, lt, sql } from 'drizzle-orm';
 import { App, Octokit } from 'octokit';
 import { z } from 'zod';
 import type { Config } from '../config.ts';
 import type { Database, Db } from '../db/client.ts';
 import * as t from '../db/schema.ts';
 import { conflict } from '../http/errors.ts';
-import { BOARDS_NOT_READ, syncSprints } from './github-sprints.ts';
+import { BOARDS_NOT_READ, readClosing, syncSprints } from './github-sprints.ts';
 import { withTimeout, type Fetch } from './http.ts';
 
 const user = z.object({ login: z.string(), type: z.string() });
@@ -19,6 +19,7 @@ const issue = z.object({
   state_reason: z.string().nullish(),
   closed_at: z.string().nullish(),
   assignees: z.array(z.object({ login: z.string() })).nullish(),
+  labels: z.array(z.union([z.string(), z.object({ name: z.string().nullish() })])).nullish(),
   updated_at: z.string(),
   pull_request: z.unknown().optional(),
 });
@@ -33,6 +34,7 @@ const pull = z.object({
   body: z.string().nullable(),
   created_at: z.string(),
   updated_at: z.string(),
+  base: z.object({ ref: z.string() }),
   user: user.nullable(),
   requested_reviewers: z.array(z.object({ login: z.string() })).nullish(),
 });
@@ -69,14 +71,22 @@ async function saveIssue(db: Db, repoId: number, i: z.output<typeof issue>) {
     closedAt: i.closed_at ? new Date(i.closed_at) : null,
     dropped: i.state_reason === 'not_planned' || i.state_reason === 'duplicate',
     assigneeLogins: i.assignees?.map((a) => a.login) ?? [],
+    labels: i.labels?.flatMap((l) => (typeof l === 'string' ? l : l.name) ?? []) ?? [],
     updatedAt: new Date(i.updated_at),
   };
+  // How it was closed isn't in this data. What we know is kept only for the same closing.
+  const ifSameClosing = (column: unknown) =>
+    sql`case when ${t.issues.closedAt} is not distinct from excluded.closed_at then ${column} end`;
   await db
     .insert(t.issues)
     .values({ id: i.id, ...values })
     .onConflictDoUpdate({
       target: t.issues.id,
-      set: values,
+      set: {
+        ...values,
+        closedVia: ifSameClosing(t.issues.closedVia),
+        closedByLogin: ifSameClosing(t.issues.closedByLogin),
+      },
       setWhere: sql`${t.issues.updatedAt} <= excluded.updated_at`,
     });
 }
@@ -93,6 +103,8 @@ async function savePull(db: Db, repoId: number, p: z.output<typeof pull>, became
     authorLogin: p.user?.login ?? 'ghost',
     reviewerLogins: p.requested_reviewers?.map((r) => r.login) ?? [],
     closesIssues: closedIssues(p.body),
+    baseBranch: p.base.ref,
+    mergedAt: p.merged_at ? new Date(p.merged_at) : null,
     updatedAt: new Date(p.updated_at),
   };
   await db
@@ -105,14 +117,16 @@ async function savePull(db: Db, repoId: number, p: z.output<typeof pull>, became
     });
 }
 
-/** Counts the first review from someone other than the author. Bots don't count. */
+/** Counts reviews from someone other than the author. Bots don't count. */
 async function saveReview(db: Db, pullId: number, r: z.output<typeof review>) {
   if (!r.submitted_at || !r.user || r.user.type === 'Bot') return;
-  const at = new Date(r.submitted_at);
+  const at = sql`${new Date(r.submitted_at).toISOString()}::timestamptz`;
   await db
     .update(t.pullRequests)
     .set({
-      firstReviewAt: sql`least(coalesce(${t.pullRequests.firstReviewAt}, ${at.toISOString()}::timestamptz), ${at.toISOString()}::timestamptz)`,
+      // Both of these skip a date that's still empty.
+      firstReviewAt: sql`least(${t.pullRequests.firstReviewAt}, ${at})`,
+      lastReviewAt: sql`greatest(${t.pullRequests.lastReviewAt}, ${at})`,
     })
     .where(
       and(
@@ -165,6 +179,7 @@ export function createGithub(config: Config, fetchFn: Fetch = fetch) {
     },
 
     catchUp: (db: Database, since: Date) => catchUp(db, since, forRepo),
+    readClosings: (db: Database, now: Date) => readClosings(db, now, forRepo),
   };
 }
 export type Github = ReturnType<typeof createGithub>;
@@ -201,6 +216,7 @@ export const githubOff: Github = {
   catchUp: async () => {
     throw new Error('GitHub isn’t connected');
   },
+  readClosings: async () => {},
 };
 
 type ForRepo = (
@@ -248,6 +264,29 @@ async function catchUp(db: Database, since: Date, forRepo: ForRepo): Promise<str
     await db.update(t.repos).set({ syncedAt: startedAt }).where(eq(t.repos.id, repo.id));
   }
   return readBoards ? '' : BOARDS_NOT_READ;
+}
+
+/**
+ * Asks GitHub how recently closed stories were closed, because its events don't say. The hourly
+ * check covers any that are older.
+ */
+async function readClosings(db: Database, now: Date, forRepo: ForRepo) {
+  const unknown = await db
+    .select({ id: t.issues.id, number: t.issues.number, repo: t.repos.fullName })
+    .from(t.issues)
+    .innerJoin(t.repos, eq(t.repos.id, t.issues.repoId))
+    .where(
+      and(
+        isNotNull(t.issues.deliverableId),
+        isNull(t.issues.closedVia),
+        gte(t.issues.closedAt, new Date(now.getTime() - 2 * HOUR)),
+      ),
+    )
+    .limit(50);
+  for (const { id, number, repo } of unknown) {
+    const { octokit, at } = await forRepo(repo);
+    await readClosing(db, octokit, { ...at, number }, id);
+  }
 }
 
 /** For local use, with someone's own GitHub login instead of the LSCS app. */

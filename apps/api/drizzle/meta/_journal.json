@@ -43,6 +43,13 @@
       "when": 1798792971133,
       "tag": "0005_project_roles",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798793255415,
+      "tag": "0006_github_stories",
+      "breakpoints": true
     }
   ]
 }

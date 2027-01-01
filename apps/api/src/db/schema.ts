@@ -246,6 +246,8 @@ export const deliverables = pgTable(
     progress: progress().notNull().default('on_track'),
     readyAt: instant(),
     doneAt: instant(),
+    /** When its story was last seen closed on GitHub, so each closing is only acted on once. */
+    githubClosedAt: instant(),
     createdById: uuid()
       .notNull()
       .references(() => people.id),
@@ -298,9 +300,10 @@ export const blockers = pgTable(
       .notNull()
       .references(() => deliverables.id),
     reason: text().notNull(),
-    openedById: uuid()
-      .notNull()
-      .references(() => people.id),
+    /** Empty when it came from GitHub's "blocked" label. */
+    openedById: uuid().references(() => people.id),
+    /** The issue with the label. It's cleared on GitHub, by taking the label off. */
+    issueUrl: text(),
     openedAt: createdAt(),
     clearedAt: instant(),
   },
@@ -318,9 +321,8 @@ export const updates = pgTable(
     deliverableId: uuid()
       .notNull()
       .references(() => deliverables.id),
-    authorId: uuid()
-      .notNull()
-      .references(() => people.id),
+    /** Empty when it came from GitHub and we don't know who did it. */
+    authorId: uuid().references(() => people.id),
     progress: progress().notNull(),
     note: text().notNull().default(''),
     createdAt: createdAt(),
@@ -416,9 +418,18 @@ export const issues = pgTable(
     closedAt: instant(),
     /** Closed as not planned or a duplicate, so it was never finished. */
     dropped: boolean().notNull().default(false),
+    /** What closed it. Empty while it's open, or until GitHub has been asked. */
+    closedVia: text({ enum: ['person', 'pull_request', 'board'] }),
+    closedByLogin: text(),
+    labels: text()
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    /** The story it's a sub-issue of. It can be in another repo, or one we don't follow. */
+    parentId: bigint({ mode: 'number' }),
     updatedAt: instant().notNull(),
   },
-  (t) => [unique().on(t.repoId, t.number), index().on(t.deliverableId)],
+  (t) => [unique().on(t.repoId, t.number), index().on(t.deliverableId), index().on(t.parentId)],
 );
 
 /** Read from GitHub, and never edited here. */
@@ -476,8 +487,12 @@ export const pullRequests = pgTable(
       .array()
       .notNull()
       .default(sql`'{}'::integer[]`),
+    /** The branch it merges into. Empty for pull requests read before this was kept. */
+    baseBranch: text(),
     readyAt: instant().notNull(),
     firstReviewAt: instant(),
+    lastReviewAt: instant(),
+    mergedAt: instant(),
     updatedAt: instant().notNull(),
   },
   (t) => [unique().on(t.repoId, t.number), index().on(t.state)],

@@ -49,7 +49,11 @@ function DeliverableForm({
   const start: Values = {
     ...EMPTY,
     headId: project.head?.id ?? '',
-    ...(story && { title: story.title, issueIds: story.issues.map((issue) => issue.id) }),
+    ...(story && {
+      title: story.title,
+      ownerId: story.ownerId ?? '',
+      issueIds: story.issues.map((issue) => issue.id),
+    }),
   };
   const { register, handleSubmit, reset, formState } = useForm<Values>({
     resolver: zodResolver(newDeliverable),
